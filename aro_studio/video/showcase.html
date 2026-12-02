@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ARO showcase</title>
+<link rel="icon" href="data:," />
+<!--
+  ARO showcase film. One frame per call of window.aroRenderFrame(t): everything on screen is a pure function of t (seconds), so a
+  render is deterministic and can be captured frame by frame. No requestAnimationFrame, no clock, no network: the model and three.js
+  are served from the same local folder. The configuration arrives as JSON in #aro-config and text is set with textContent only.
+-->
+<script type="importmap">
+  { "imports": { "three": "./three/build/three.module.js", "three/addons/": "./three/examples/jsm/" } }
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; }
+  canvas { display: block; }
+  .card { position: absolute; left: 6%; color: #f4f1ea; font-family: "Inter", "Helvetica Neue", Arial, "DejaVu Sans", sans-serif;
+          will-change: opacity, transform; text-shadow: 0 2px 18px rgba(0,0,0,.35); }
+  #title { bottom: 15%; }
+  #title .name { font-size: 7.2vh; font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
+  #title .sub { margin-top: 1.6vh; font-size: 2.3vh; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; opacity: .82; }
+  #title .rule { width: 7vh; height: .45vh; background: #e8a33d; margin-bottom: 2.2vh; transform-origin: left center; }
+  #end { inset: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+         background: rgba(11, 13, 16, var(--veil, 0)); }
+  #end .mark { font-size: 5.4vh; font-weight: 700; letter-spacing: 0.06em; }
+  #end .tag { margin-top: 1.4vh; font-size: 2.1vh; letter-spacing: 0.2em; text-transform: uppercase; color: #e8a33d; }
+  #label { right: 2.2%; left: auto; bottom: 2.6%; font-size: 1.55vh; letter-spacing: 0.08em; opacity: .7; text-transform: uppercase; }
+</style>
+</head>
+<body>
+<div id="title" class="card" style="opacity:0"><div class="rule"></div><div class="name"></div><div class="sub"></div></div>
+<div id="end" class="card" style="opacity:0"><div class="mark"></div><div class="tag"></div></div>
+<div id="label" class="card"></div>
+<script id="aro-config" type="application/json">__ARO_CONFIG__</script>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const cfg = JSON.parse(document.getElementById("aro-config").textContent);
+window.aroState = "loading";
+window.aroErrors = [];
+const W = cfg.width, H = cfg.height, T = cfg.seconds;
+
+// ------------------------------------------------------------------------------------------------ easing (no dead holds)
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const smooth = (x) => { x = clamp(x); return x * x * x * (x * (x * 6 - 15) + 10); };          // smootherstep
+const expoOut = (x) => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * clamp(x)));                          // long tail
+const span = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, k) => a + (b - a) * k;
+
+// ------------------------------------------------------------------------------------------------ renderer and world
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = cfg.style === "sunset" ? 1.05 : 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(cfg.style === "sunset" ? 30 : 28, W / H, 0.05, 2000);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+function skyDome(top, horizon, below) {
+  const g = new THREE.SphereGeometry(900, 48, 24);
+  const m = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { top: { value: new THREE.Color(top) }, horizon: { value: new THREE.Color(horizon) }, below: { value: new THREE.Color(below) } },
+    vertexShader: "varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+    fragmentShader: "uniform vec3 top; uniform vec3 horizon; uniform vec3 below; varying vec3 vP;" +
+      "void main(){ float h = vP.y; vec3 c = h > 0.0 ? mix(horizon, top, pow(clamp(h*1.6,0.0,1.0),0.6)) : mix(horizon, below, clamp(-h*6.0,0.0,1.0));" +
+      " gl_FragColor = vec4(c,1.0); }",
+  });
+  return new THREE.Mesh(g, m);
+}
+
+function roadTexture() {
+  // procedural asphalt with a centre line, drawn once: the road's MOTION is a texture offset driven by t
+  const c = document.createElement("canvas"); c.width = 512; c.height = 512;
+  const x = c.getContext("2d");
+  x.fillStyle = cfg.style === "sunset" ? "#2a2b2e" : "#3a3d42"; x.fillRect(0, 0, 512, 512);
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);   // deterministic noise
+  for (let i = 0; i < 9000; i++) { const v = 30 + rnd() * 50; x.fillStyle = `rgba(${v},${v},${v + 4},0.35)`; x.fillRect(rnd() * 512, rnd() * 512, 1.6, 1.6); }
+  x.fillStyle = "rgba(232,190,110,0.9)";
+  for (let y = 0; y < 512; y += 128) x.fillRect(250, y, 12, 64);                              // dashed centre line
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+  return t;
+}
+
+let road = null, sun = null;
+if (cfg.style === "sunset") {
+  scene.add(skyDome("#1d2c52", "#f2994a", "#3a2a2a"));
+  scene.fog = new THREE.Fog("#c9774a", 60, 420);
+  sun = new THREE.DirectionalLight("#ffb46b", 3.1);
+  scene.add(new THREE.HemisphereLight("#9fb4e6", "#5a3b2c", 0.55));
+  scene.environmentIntensity = 0.55;
+} else {
+  scene.add(skyDome("#2b2f36", "#5b616b", "#1c1f24"));
+  scene.fog = new THREE.Fog("#3b3f46", 40, 260);
+  sun = new THREE.DirectionalLight("#ffffff", 2.4);
+  const fill = new THREE.DirectionalLight("#cfd8ff", 0.7); fill.position.set(-6, 4, -5); scene.add(fill);
+  scene.environmentIntensity = 1.0;
+}
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun, sun.target);
+
+// ------------------------------------------------------------------------------------------------ the model and its rig
+const spin = [], steer = [];
+let radius = 0.35, size = new THREE.Vector3(4, 1.5, 2);
+const gltf = await new GLTFLoader().loadAsync("./model.glb").catch((e) => { window.aroErrors.push(String(e)); throw e; });
+const car = gltf.scene;
+car.traverse((o) => {
+  const n = o.name || "";
+  if (/_LOD[1-9]$/.test(n) || /^COL_/.test(n) || n === "Collision") o.visible = false;   // the film shows LOD0 only
+  if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; }
+  if (n.startsWith("Spin_")) spin.push(o);
+  if (n.startsWith("Steer_")) steer.push(o);
+});
+let meta = {};
+car.traverse((o) => { if (!meta.vehicle && o.userData && o.userData.aro_studio) meta = o.userData.aro_studio; });  // ARO's export: root node extras
+const wheels = (meta.vehicle && meta.vehicle.wheels) || [];
+if (wheels.length) radius = wheels.reduce((s, w) => s + w.radius, 0) / wheels.length;
+const box = new THREE.Box3();
+car.updateMatrixWorld(true);
+car.traverse((o) => { if (o.isMesh && o.visible && o.parent && o.parent.visible !== false) box.expandByObject(o); });
+box.getSize(size);
+car.position.y -= box.min.y;                                    // stand on the road
+scene.add(car);
+const L = Math.max(size.z, size.x), Hh = size.y;
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600),
+  new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.92, metalness: 0.0 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+if (cfg.motion === "drive") {
+  road = roadTexture(); road.repeat.set(1600 / 14, 1600 / 14); road.rotation = Math.PI / 2; road.center.set(0.5, 0.5);
+  ground.material.map = road;
+} else {
+  ground.material.color.set(cfg.style === "sunset" ? "#3b2f2a" : "#2b2e33");
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(L * 0.75, L * 0.78, 0.05, 96),
+    new THREE.MeshStandardMaterial({ color: "#1b1d21", roughness: 0.35, metalness: 0.2 }));
+  disc.position.y = -0.025; disc.receiveShadow = true; scene.add(disc);
+}
+scene.add(ground);
+sun.position.set(-L * 3, Hh * (cfg.style === "sunset" ? 1.4 : 4), -L * 2.2);
+sun.shadow.camera.left = -L * 1.5; sun.shadow.camera.right = L * 1.5; sun.shadow.camera.top = L * 1.5; sun.shadow.camera.bottom = -L * 1.5;
+sun.shadow.camera.near = 0.5; sun.shadow.camera.far = L * 12; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
+
+// ------------------------------------------------------------------------------------------------ text, set as text only
+const set = (sel, text) => { document.querySelector(sel).textContent = text || ""; };
+set("#title .name", cfg.title); set("#title .sub", cfg.subtitle);
+set("#end .mark", cfg.endMark); set("#end .tag", cfg.endTag); set("#label", cfg.label);
+const titleEl = document.getElementById("title"), ruleEl = titleEl.querySelector(".rule"), endEl = document.getElementById("end");
+
+// ------------------------------------------------------------------------------------------------ one frame
+const speed = cfg.speed;                                         // m/s for the drive
+window.aroRenderFrame = (t) => {
+  const k = t / T;
+  if (cfg.motion === "drive") {
+    const dist = speed * t;
+    road.offset.set(0, (dist / 14) % 1);                          // the road moves under the vehicle
+    for (const s of spin) s.rotation.x = dist / radius;           // rolling without slipping: angle = distance / radius
+    const steerA = 0.11 * Math.sin(Math.PI * smooth(span(t, T * 0.35, T * 0.85)));
+    for (const s of steer) s.rotation.y = steerA;
+    // tracking shot: low front three-quarter, along the side, out to a rear three-quarter
+    const a = lerp(-0.62, 2.35, smooth(k));
+    const r = L * lerp(1.15, 1.45, smooth(k));
+    camera.position.set(Math.sin(a) * r, Hh * lerp(0.42, 0.62, smooth(k)), Math.cos(a) * r);
+    camera.lookAt(0, Hh * 0.42, lerp(L * 0.08, -L * 0.05, k));
+  } else {
+    const a = -0.7 + Math.PI * 2 * smooth(k) * 0.92;             // one slow orbit, eased in and out
+    const r = L * 1.32;
+    camera.position.set(Math.sin(a) * r, Hh * lerp(0.75, 0.55, smooth(k)), Math.cos(a) * r);
+    camera.lookAt(0, Hh * 0.45, 0);
+  }
+  // title: rule draws, name rises, then leaves before the middle of the film
+  const tin = expoOut(span(t, 0.25, 1.35)), tout = smooth(span(t, T * 0.42, T * 0.52));
+  titleEl.style.opacity = String(tin * (1 - tout));
+  titleEl.style.transform = `translateY(${(1 - tin) * 3}vh)`;
+  ruleEl.style.transform = `scaleX(${expoOut(span(t, 0.1, 0.9))})`;
+  // end card: the picture dims and the mark arrives
+  const e = expoOut(span(t, T - 1.7, T - 0.6));
+  endEl.style.opacity = String(e);
+  endEl.style.setProperty("--veil", String(0.62 * e));
+  renderer.render(scene, camera);
+  return true;
+};
+window.aroRenderFrame(0);
+window.aroState = "ready";
+</script>
+</body>
+</html>

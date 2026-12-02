@@ -39,7 +39,7 @@ dev = ["pytest>=8", "pytest-cov", "ruff", "mypy", "httpx", "pip-audit", "bandit"
 include = ["aro_studio*", "aro_worker*", "aro_cloud*"]
 
 [tool.setuptools.package-data]
-aro_studio = ["ui/static/**/*", "py.typed", "export/*.cjs", "engines/locks/*.json"]
+aro_studio = ["ui/static/**/*", "py.typed", "export/*.cjs", "engines/locks/*.json", "video/*.html"]
 aro_cloud = ["migrations/*.sql", "dev/*.sql"]
 
 [tool.ruff]

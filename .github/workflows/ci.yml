@@ -97,6 +97,11 @@ jobs:
         with: { python-version: "3.11", cache: pip }
       - run: pip install -r requirements-dev.txt && pip install -e . --no-deps
       - run: playwright install --with-deps chromium
+      # the video renderer: FFmpeg encodes, three.js (the web app's pinned copy) draws the scene
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm, cache-dependency-path: apps/web/package-lock.json }
+      - run: npm ci --prefix apps/web --ignore-scripts
       - run: ARO_E2E_REQUIRED=1 ARO_E2E_SHOTS=e2e-shots pytest tests/e2e -q -rs
       - uses: actions/upload-artifact@v4
         if: always()
