@@ -132,7 +132,7 @@ def run_ai_pipeline(
         )
     steps: list[StepRecord] = []
     cur = raw_version_id
-    total_steps = 6 + int(opts.lod) + (2 if opts.vehicle_spec is not None else 0)
+    total_steps = 6 + int(opts.lod) + (2 if opts.vehicle_spec is not None or group == "vehicles" else 0)
     completed_steps = 0
 
     def announce(message: str) -> None:
@@ -288,10 +288,27 @@ def run_ai_pipeline(
         )
         ok = ok and run("rig: pivots and hierarchy", "rig", {})
     else:
-        if group == "vehicles":
-            needs_human.append(
-                "no vehicle specification supplied: wheel/axle/pivot positions and component roles are artist work (automatic part detection is not implemented); validation WILL report NEEDS_REVIEW for a vehicle category"
-            )
+        if group == "vehicles" and ok:
+            # find the wheels in the geometry; a model whose wheels are fused into the body is reported, not failed
+            if run("vehicle: find the wheels and axles automatically", "vehicle", {"auto": True}):
+                found = steps[-1].detail.get("report") or {}
+                needs_human.append(
+                    f"vehicle set up AUTOMATICALLY: {found.get('wheels')} wheels on {found.get('axles')} axles "
+                    f"({found.get('drive_configuration')}). Assumed, check them: "
+                    + "; ".join(found.get("assumptions", []))
+                )
+                ok = run("rig: pivots and hierarchy", "rig", {})
+            else:
+                steps[-1].status = "SKIPPED"
+                err = steps[-1].detail.get("error")
+                why = err.get("message", "no wheels found") if isinstance(err, dict) else str(err)
+                needs_human.append(
+                    f"automatic vehicle set-up found no separate wheels ({why}): wheels fused into the body - usual for "
+                    "single-image AI models - cannot be rigged automatically yet. Supply a vehicle specification, or split the "
+                    "wheels off in a 3D tool; validation WILL report NEEDS_REVIEW for a vehicle category"
+                )
+        elif group == "vehicles":
+            pass  # an earlier step failed: the run stops below, nothing to add here
         else:
             needs_human.append(
                 "the result is one merged mesh: parts, pivots and hierarchy are not detected automatically (part detection is not implemented)"

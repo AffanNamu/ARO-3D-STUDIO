@@ -203,6 +203,12 @@ class ProcessingService:
 
     def _op_vehicle(self, scene: Scene, asset: dict, params: dict, ctx):
         new = scene.copy()
+        if params.get("auto"):
+            from aro_studio.vehicles.autorig import auto_configure_vehicle
+
+            rep = auto_configure_vehicle(new, drive=str(params.get("drive") or "rear"))
+            msg = f"Vehicle found automatically: {rep['wheels']} wheels on {rep['axles']} axles ({rep['drive_configuration']})"
+            return new, rep, Stage.PROCESSED, msg
         rep = configure_vehicle(new, params.get("spec"), params.get("component_map"))
         return new, rep, Stage.PROCESSED, "Vehicle configured"
 

@@ -18,7 +18,7 @@ LAUNCH_ARGS = ["--use-gl=swiftshader", "--enable-unsafe-swiftshader", "--ignore-
 def chromium_path() -> str | None:
     for pat in (
         os.environ.get("ARO_CHROMIUM", ""),
-        "/opt/pw-browsers/chromium-*/chrome-linux/chrome",
+        "/opt/pw-browsers/chromium-*/chrome-linux*/chrome",
         str(Path.home() / ".cache/ms-playwright/chromium-*/chrome-linux*/chrome"),
     ):
         for f in glob.glob(pat) if pat else []:

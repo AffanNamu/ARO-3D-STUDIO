@@ -12,7 +12,7 @@ import trimesh
 from aro_studio.core.errors import InvalidInputError
 from aro_studio.core.tm import vertex_colors
 from aro_studio.materials.library import make_material
-from aro_studio.scene.model import PartDef, Provenance, SceneManifest
+from aro_studio.scene.model import PartDef, Provenance, SceneManifest, TextureDef
 from aro_studio.scene.store import Scene
 from aro_studio.security.archives import safe_extract_zip
 from aro_studio.security.filenames import sanitize_filename
@@ -94,6 +94,8 @@ def import_mesh_bytes(
     meshes: dict[str, trimesh.Trimesh] = {}
     used: set[str] = set()
     mats: dict[str, object] = {}
+    textures: dict[str, TextureDef] = {}  # by image hash: one copy of an image however many parts use it
+    texture_data: dict[str, bytes] = {}
     dumped = loaded.dump(concatenate=False) if isinstance(loaded, trimesh.Scene) else [loaded]
     for m in dumped:
         if not isinstance(m, trimesh.Trimesh) or len(m.faces) == 0:
@@ -102,8 +104,12 @@ def import_mesh_bytes(
         mat_name = None
         vis = m.visual
         mat = getattr(vis, "material", None)
-        if mat is not None and hasattr(mat, "baseColorFactor") and mat.baseColorFactor is not None:
-            col = tuple(float(x) / 255.0 for x in np.asarray(mat.baseColorFactor)[:4])
+        factor = getattr(mat, "baseColorFactor", None) if mat is not None else None
+        if mat is not None and (factor is not None or getattr(mat, "baseColorTexture", None) is not None):
+            # a textured material with no colour factor is white (glTF's default), so the texture shows as authored
+            col = (
+                tuple(float(x) / 255.0 for x in np.asarray(factor)[:4]) if factor is not None else (1.0, 1.0, 1.0, 1.0)
+            )
             mat_name = _unique(str(getattr(mat, "name", None) or f"{pname}_mat"), set(mats))
             mats[mat_name] = make_material(
                 mat_name,
@@ -114,12 +120,20 @@ def import_mesh_bytes(
                     getattr(mat, "roughnessFactor", 0.6) if getattr(mat, "roughnessFactor", None) is not None else 0.6
                 ),
             )
-            if getattr(mat, "baseColorTexture", None) is not None:
-                report["warnings"].append(
-                    f"Texture on '{pname}' was not imported (textures are re-created in the texture stage)."
-                )
         mesh = trimesh.Trimesh(np.asarray(m.vertices, dtype=np.float64), np.asarray(m.faces), process=False)
-        if (vc := vertex_colors(m)) is not None:
+        image = getattr(mat, "baseColorTexture", None) if mat is not None else None
+        uv = getattr(vis, "uv", None)
+        if image is not None and mat_name and uv is not None and len(uv) == len(m.vertices):
+            # keep the model's own colour texture and UVs: a textured model must not come out of the Studio untextured
+            tex = _keep_texture(image, textures, texture_data)
+            if tex is None:
+                report["warnings"].append(
+                    f"The texture on '{pname}' could not be read; the part keeps its base colour only."
+                )
+            else:
+                mesh.visual = trimesh.visual.TextureVisuals(uv=np.asarray(uv, dtype=np.float64))
+                mats[mat_name].textures["base_color"] = tex.name  # type: ignore[attr-defined]
+        elif (vc := vertex_colors(m)) is not None:
             mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=vc)
         meshes[pname] = mesh
         parts.append(PartDef(name=pname, component="body", material=mat_name, mesh_file=""))
@@ -138,12 +152,51 @@ def import_mesh_bytes(
         category=category,
         parts=parts,
         materials=materials,
+        textures=list(textures.values()),
         provenance=Provenance(source="import", note=f"Imported from {sanitize_filename(filename)}"),
     )
-    sc = Scene(manifest=man, meshes=meshes)
+    sc = Scene(manifest=man, meshes=meshes, texture_data=texture_data)
     sc.refresh_counts()
-    report.update(parts=len(meshes), triangles=sc.triangle_count, vertices=sc.vertex_count)
+    report.update(parts=len(meshes), triangles=sc.triangle_count, vertices=sc.vertex_count, textures_kept=len(textures))
     return sc, report
+
+
+MAX_TEXTURE_PX = 8192
+
+
+def _keep_texture(image: object, textures: dict[str, TextureDef], data: dict[str, bytes]) -> TextureDef | None:
+    """Store a decoded texture image once (keyed by its pixels' hash). JPEG sources stay JPEG; everything else becomes PNG."""
+    import hashlib
+
+    from PIL import Image
+
+    if not isinstance(image, Image.Image):
+        return None
+    if max(image.size) > MAX_TEXTURE_PX:
+        return None
+    rgba = image.convert("RGBA") if image.mode not in ("RGB", "RGBA") else image
+    digest = hashlib.sha256(rgba.tobytes() + repr(rgba.size).encode()).hexdigest()
+    if digest in textures:
+        return textures[digest]
+    buf = io.BytesIO()
+    jpeg = (image.format or "").upper() == "JPEG" and rgba.mode == "RGB"
+    if jpeg:
+        rgba.save(buf, "JPEG", quality=95)
+    else:
+        rgba.save(buf, "PNG")
+    fmt = "jpg" if jpeg else "png"
+    blob = buf.getvalue()
+    tex = TextureDef(
+        name=f"imported_{digest[:12]}",
+        file=f"textures/imported_{digest[:12]}.{fmt}",
+        width=rgba.size[0],
+        height=rgba.size[1],
+        sha256=hashlib.sha256(blob).hexdigest(),
+        channel="base_color",
+        format=fmt,
+    )
+    textures[digest], data[tex.file] = tex, blob
+    return tex
 
 
 def _write(path: Path, data: bytes) -> Path:

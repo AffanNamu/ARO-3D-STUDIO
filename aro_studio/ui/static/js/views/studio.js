@@ -236,7 +236,11 @@ function vehBody() {
   const m = man(); const c = h('div'); if (!m) return c;
   const v = m.vehicle;
   if (v) c.append(kv({ Vehicle: `${v.identity.manufacturer} ${v.identity.model}`, Category: v.identity.category, 'Drive': v.identity.drive_configuration, Axles: v.axles.length, Wheels: v.wheels.length, Pivots: v.pivots.length, Lights: v.lights.length, Attachments: v.attachment_points.length, Wheelbase: v.wheelbase != null ? `${v.wheelbase.toFixed(2)} m` : '—', 'Centre of mass': v.center_of_mass ? v.center_of_mass.map((x) => x.toFixed(2)).join(', ') : 'not set' }));
-  else c.append(notice('warn', 'No vehicle metadata yet. Assign components and provide the vehicle spec below (wheel/axle positions in metres, +Y up, +Z forward).'));
+  else c.append(notice('warn', 'No vehicle metadata yet. Detect the wheels automatically, or assign components and provide the vehicle spec below (wheel/axle positions in metres, +Y up, +Z forward).'));
+  const drive = select([['rear', 'Rear-wheel drive'], ['front', 'Front-wheel drive'], ['all', 'All-wheel drive']], 'rear');
+  c.append(h('div', { class: 'row', style: { gap: '8px', alignItems: 'center', margin: '6px 0 10px' } },
+    h('button', { class: 'btn', onclick: () => op('vehicle', { auto: true, drive: drive.value }, 'Automatic vehicle set-up') }, v ? 'Detect wheels again' : 'Detect wheels automatically'), drive),
+    h('div', { class: 'hint', style: { margin: '-4px 0 10px' } }, 'Finds each wheel from its shape (round, touching the ground, to the side), groups wheels into axles and attaches rims and hubs. Needs wheels that are separate geometry; front is assumed to be +Z and the front axle to steer.'));
   const roles = ['chassis', 'cabin', 'body', 'bumper', 'grille', 'door', 'window', 'mirror', 'headlight', 'taillight', 'exhaust', 'axle', 'wheel', 'tire', 'attachment', 'wiper', 'interior', 'other'];
   const selects = {}; const rows = m.parts.slice(0, 120).map((p) => { selects[p.name] = select(roles, p.component, { 'aria-label': `Role of ${p.name}`, style: { padding: '3px 6px' } }); return h('tr', null, h('td', { style: { wordBreak: 'break-all' } }, p.name), h('td', null, selects[p.name])); });
   c.append(h('details', null, h('summary', { class: 'hint', style: { cursor: 'pointer', margin: '8px 0' } }, `Component roles (${m.parts.length} parts)`), h('div', { class: 'scroll' }, h('table', null, h('tbody', null, ...rows))),
