@@ -47,12 +47,15 @@ Licence column = the licence file's own text, read the same day.
 
 ### Phase 1, built: showcase films of ARO models
 
-`python -m aro_studio.video.showcase car_rigged.glb --out car.mp4 --motion drive|turntable --style sunset|studio --title ...`
+`python -m aro_studio.video.showcase car_rigged.glb --out car.mp4 --motion drive|turntable --camera track|side --style sunset|studio --title ...`
 
 * A three.js scene (`showcase.html`) in which every frame is a pure function of time, rendered by headless Chromium and encoded by
   FFmpeg. The same input always gives the same film; nothing is downloaded at render time.
 * It uses ARO's rig: `Spin_*` nodes turn at the road's speed (angle = distance / wheel radius, from the exported vehicle data),
   and `Steer_*` nodes steer.
+* The road flows **backwards along the vehicle's length**. An early render moved it across the car, as if the car were sliding
+  sideways; fixed, and guarded by a test that measures, frame by frame, that the lane markings travel backwards past a fixed side
+  camera.
 * **Motion blur:** 3 sub-frames are blended per frame (a 180-degree shutter), so spinning wheels and camera moves blur like real
   footage instead of strobing.
 * Every film carries a visible "Made with ARO 3D" label, and its MP4 metadata says when the model was AI-generated.

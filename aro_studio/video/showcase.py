@@ -59,6 +59,7 @@ class ShowcaseOptions:
     width: int = 1280
     height: int = 720
     motion: str = "drive"  # drive | turntable
+    camera: str = "track"  # track (moving tracking shot) | side (fixed, beside the vehicle)
     style: str = "sunset"  # sunset | studio
     title: str = ""
     subtitle: str = ""
@@ -76,6 +77,8 @@ class ShowcaseOptions:
     def validate(self) -> None:
         if self.motion not in ("drive", "turntable"):
             raise VideoError("motion must be 'drive' or 'turntable'")
+        if self.camera not in ("track", "side"):
+            raise VideoError("camera must be 'track' or 'side'")
         if self.style not in ("sunset", "studio"):
             raise VideoError("style must be 'sunset' or 'studio'")
         if not 1 <= self.seconds <= 60 or not 12 <= self.fps <= 60:
@@ -118,6 +121,7 @@ def _stage(glb: Path, opts: ShowcaseOptions, three: Path, root: Path) -> None:
         "height": opts.height,
         "seconds": opts.seconds,
         "motion": opts.motion,
+        "camera": opts.camera,
         "style": opts.style,
         "title": opts.title,
         "subtitle": opts.subtitle,
@@ -264,6 +268,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=Path("showcase.mp4"))
     ap.add_argument("--motion", default="drive", choices=["drive", "turntable"])
     ap.add_argument("--style", default="sunset", choices=["sunset", "studio"])
+    ap.add_argument(
+        "--camera", default="track", choices=["track", "side"], help="drive only: tracking shot or fixed side view"
+    )
     ap.add_argument("--seconds", type=float, default=8.0)
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--size", default="1280x720", help="WIDTHxHEIGHT, e.g. 1920x1080 or 1080x1920 for vertical")
@@ -274,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     w, h = (int(x) for x in a.size.lower().split("x"))
     opts = ShowcaseOptions(
-        seconds=a.seconds, fps=a.fps, width=w, height=h, motion=a.motion, style=a.style, title=a.title,
+        seconds=a.seconds, fps=a.fps, width=w, height=h, motion=a.motion, camera=a.camera, style=a.style, title=a.title,
         subtitle=a.subtitle, ai_generated=not a.not_ai, motion_blur=a.blur,
     )  # fmt: skip
     try:

@@ -139,7 +139,8 @@ const ground = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600),
   new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.92, metalness: 0.0 }));
 ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
 if (cfg.motion === "drive") {
-  road = roadTexture(); road.repeat.set(1600 / 14, 1600 / 14); road.rotation = Math.PI / 2; road.center.set(0.5, 0.5);
+  // no texture rotation: the dashes are drawn along V, and the plane's V runs along the world Z axis, which is the vehicle's length
+  road = roadTexture(); road.repeat.set(1600 / 14, 1600 / 14);
   ground.material.map = road;
 } else {
   ground.material.color.set(cfg.style === "sunset" ? "#3b2f2a" : "#2b2e33");
@@ -164,10 +165,17 @@ window.aroRenderFrame = (t) => {
   const k = t / T;
   if (cfg.motion === "drive") {
     const dist = speed * t;
-    road.offset.set(0, (dist / 14) % 1);                          // the road moves under the vehicle
+    // the road flows BACKWARDS (-Z) under a vehicle driving forwards (+Z). On the ground plane V increases towards -Z, and a
+    // texture offset moves the picture towards -V, so the offset must DECREASE with distance.
+    road.offset.set(0, -((dist / 14) % 1));
     for (const s of spin) s.rotation.x = dist / radius;           // rolling without slipping: angle = distance / radius
     const steerA = 0.11 * Math.sin(Math.PI * smooth(span(t, T * 0.35, T * 0.85)));
     for (const s of steer) s.rotation.y = steerA;
+    if (cfg.camera === "side") {                                  // a fixed camera beside the vehicle (+X): the front is on the LEFT
+      camera.position.set(L * 2.4, Hh * 0.9, 0); camera.lookAt(0, Hh * 0.35, 0);   // far enough to keep the road markings in shot
+      renderer.render(scene, camera);
+      return true;
+    }
     // tracking shot: low front three-quarter, along the side, out to a rear three-quarter
     const a = lerp(-0.62, 2.35, smooth(k));
     const r = L * lerp(1.15, 1.45, smooth(k));
