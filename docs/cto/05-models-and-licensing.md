@@ -78,6 +78,33 @@ licence-wise step up. What its files show:
 Status: **PARTIAL**. Enough read to say it can be made commercially clean of GPL code with two replacement modules. The DINOv2
 checkpoint licence, Real-ESRGAN weights licence and the full Acceptable Use Policy remain to be read before any customer-facing use.
 
+## 3b. Modly and its "Trellis.2 GGUF" weights (read 2026-12-02)
+
+The owner pointed at [Modly](https://github.com/lightningpixel/modly). What it is, from its own files:
+
+* A desktop app (Electron + a local FastAPI backend) by Lightning Pixel that runs image-to-3D on the user's own GPU. Its models are
+  plug-in "extensions": TripoSG, Hunyuan3D 2 Mini (Tencent licence) and a quantized TRELLIS.2.
+* Licence: MIT, **plus an added condition**: a fork must show "Based on Modly" in its UI or documentation. Using its ideas carries
+  no obligation; copying its code does.
+* It is not a substitute for ARO: it is local and single-user, with no hosting, accounts, credits, vehicle rigging, LODs, collision,
+  Unity export or validation.
+
+The quantized TRELLIS.2 (`Aero-Ex/Trellis2-GGUF`, revision `edf81ae...`, wrapped by `lightningpixel/modly-trellis2-gguf-extension`)
+is **class D for us, not usable commercially as distributed**:
+
+| Finding | Source |
+|---|---|
+| The model card declares **no licence** | Hugging Face API, `cardData.license` empty |
+| It **redistributes Meta's DINOv3** (`Vision/dinov3-vitl16-pretrain-lvd1689m.safetensors`) without Meta's gate; DINOv3 is distributed under Meta's own licence after manual approval | the repository's file list |
+| The texture node runs TRELLIS.2's own texture pipeline; its setup installs `nvdiffrast` (NVIDIA, research/evaluation only) and `o-voxel` as optional CUDA wheels | the extension's `generator.py` and `setup.py` |
+| Its setup downloads `Aero-Ex/ComfyUI-Trellis2-GGUF` from the **`main` branch, unpinned** | `setup.py` |
+| Its own code works around "semantically corrupt textures" from the 512 texture model's K-quant files | `generator.py` |
+
+What we take from it: confirmation of the shortlist, and the idea of pinning several weight sources per model (our worker already
+pins one). Quantization only matters on small GPUs; a cloud service can run the full-precision model. The route to TRELLIS.2 is still
+the official `microsoft/TRELLIS.2-4B` (MIT) with DINOv3 obtained through Meta's gate and our own texture bake replacing nvdiffrast
+(section 1).
+
 ## 4. Recommended strategy (a choice per task, not one model for all)
 
 | Task | Primary | Fallback | Condition |
