@@ -35,6 +35,27 @@ def _set_texture(scene: Scene, name: str, data: bytes, channel: str, colorspace:
     return t
 
 
+def _project_views(
+    targets: list[trimesh.Trimesh], views: list, png: bytes, resolution: int, padding: int, symmetric: bool
+) -> tuple[bytes, dict]:
+    """The views laid over the vertex-colour bake ``png`` (see texel_projection). On any failure: ``png`` unchanged, and why."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    try:
+        from aro_studio.texturing.texel_projection import project_views_to_texture
+
+        base = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+        img, rep = project_views_to_texture(targets, views, resolution, symmetric=symmetric, padding=padding, base=base)
+        buf = io.BytesIO()
+        Image.fromarray(img, "RGB").save(buf, "PNG", optimize=True)
+        return buf.getvalue(), rep.to_dict()
+    except Exception as e:  # noqa: BLE001 - the older bake is a complete texture: never lose it to this step
+        return png, {"failed": f"{type(e).__name__}: {e}", "kept": "the vertex-colour bake"}
+
+
 def bake_scene_textures(
     scene: Scene,
     *,
@@ -44,12 +65,18 @@ def bake_scene_textures(
     padding: int = 4,
     max_faces: int = DEFAULT_MAX_FACES,
     bake_normals: bool = False,
+    views: list | None = None,
+    symmetric: bool = False,
 ) -> dict:
     """Unwrap parts (grouped by material → one atlas each) and bake vertex colours into base-colour textures.
 
     ``source`` (typically the full-resolution mesh the budget mesh was decimated from, in the same frame) supplies the colours to project;
     without it the scene's own vertex colours are used. With ``bake_normals`` the source's fine surface detail is also baked into a
     tangent-space normal map, when the source has at least twice the triangles of the targets (otherwise there is no detail to transfer).
+
+    ``views`` (``aro_studio.texturing.texel_projection.View``: the reference photo, later also generated views) are then projected
+    texel by texel over that vertex-colour bake, so what a photo shows is as sharp as the photo; what no photo shows keeps the bake.
+    If the projection fails for any reason, the vertex-colour bake is kept and the failure is reported, never raised.
     """
     if resolution not in ALLOWED_RESOLUTIONS:
         raise InvalidInputError(f"Resolution must be one of {ALLOWED_RESOLUTIONS}.")
@@ -75,6 +102,10 @@ def bake_scene_textures(
         source_mesh = as_mesh(trimesh.util.concatenate(src_meshes)) if len(src_meshes) > 1 else src_meshes[0]
         unwrapped = unwrap_jointly({m: scene.meshes[m] for m in members}, max_faces=max_faces)
         png, stats = bake_color_texture(list(unwrapped.values()), source_mesh, resolution, padding)
+        if views:
+            png, stats["texel_projection"] = _project_views(
+                list(unwrapped.values()), views, png, resolution, padding, symmetric
+            )
         normal_png: bytes | None = None
         target_faces = sum(len(m.faces) for m in unwrapped.values())
         if bake_normals and len(source_mesh.faces) >= 2 * target_faces:

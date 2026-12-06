@@ -155,6 +155,8 @@ class ProcessingService:
                 source=source,
                 max_faces=int(params.get("max_faces", 25000)),
                 bake_normals=bool(params.get("bake_normals", False)),
+                views=self._views(params),
+                symmetric=bool(params.get("symmetric", False)),
             )
             return new, rep, Stage.PROCESSED, f"Textures baked at {params.get('resolution', 1024)}px"
         if action == "project_reference":
@@ -178,6 +180,16 @@ class ProcessingService:
                 "Textures compressed",
             )
         raise InvalidInputError("textures.action must be bake, project_reference, resize or compress.")
+
+    @staticmethod
+    def _views(params: dict) -> list | None:
+        """Photos to project texel by texel when baking: ``reference`` (the user's cut-out) and/or ``views`` (View objects)."""
+        from aro_studio.texturing.texel_projection import View
+
+        views = list(params.get("views") or [])
+        if params.get("reference") is not None:
+            views.insert(0, View(params["reference"], weight=1.0, name="photo"))
+        return views or None
 
     @staticmethod
     def _project_reference(new: Scene, params: dict) -> tuple[Scene, dict, Stage, str]:

@@ -90,7 +90,7 @@ never by one object.
 * Record today's score as the baseline before changing anything.
 * **Done when:** the baseline is committed, with the score per object and the mean.
 
-### Phase 1 · Texture straight from the photo, per texel (R2, R3, R4). The biggest win without any new model
+### Phase 1 · Texture straight from the photo, per texel (R2, R3, R4). The biggest win without any new model. PARTIAL (built, not yet deployed)
 
 Replace "photo → vertex colours → nearest-vertex bake" with "photo → texels" on the final, unwrapped mesh. New module
 `aro_studio/texturing/texel_projection.py`:
@@ -124,6 +124,26 @@ Keep `project_reference` for meshes that have no UVs, and as the fallback when t
   * nothing leaks through occluders.
 * The keke benchmark object shows a readable plate area and header band.
 * The mean benchmark score rises.
+
+**Built (2026-12-06):**
+* `aro_studio/texturing/texel_projection.py` implements steps 2–8 above. The camera is `fidelity.best_view` (a given camera or a
+  ±35° hint for generated views is accepted). Visibility uses a face-index buffer (the mesh's triangles drawn nearest-last in the
+  photo's pixel space) plus a plane test, not a depth map. The edge weight runs from 3 px (none) to 14 px (full).
+* It runs **on top of** the old bake instead of replacing it. `textures/pipeline.py:bake_scene_textures(views=…)` first bakes
+  the vertex colours as before, then lays the photo over that texture. A texel the photo saw squarely takes the photo's colour.
+  A texel seen at a grazing angle or near the cut-out's edge is blended. A texel no photo saw, nor its mirror image, keeps the
+  old bake exactly. The model is therefore never worse than before where the photo says nothing. If the projection fails for
+  any reason, the old texture is kept and the reason is reported in `texel_projection.failed`.
+* `ai_pipeline.py` passes the reference photo, plus the vehicle symmetry flag, to the bake whenever the colour came from the
+  photo, which means every geometry-only engine, TripoSG included. `needs_human` reports the observed, mirrored and kept shares.
+* Tests: `tests/test_texel_projection.py` (6 tests). Each side of a cube takes its photo's colour (≥ 98% of texels within 12/255).
+  A 6 px stripe survives at 1024². Nothing leaks through an occluder. With a base texture, unseen texels stay byte-identical.
+  Mirroring copies only what was observed. Bad inputs are refused.
+* Evidence on the keke run (LOD0, 2048², CPU, 34 s): the number plate became readable ("KN 421 KNR"), along with the headlights
+  and the side decals. 15% of the surface was observed, 40% mirrored and 45% kept. The silhouette IoU was 0.875 at az 46°, el 11°.
+  The back is unchanged, because no photo shows it; phase 3 is what fixes that.
+
+**Still to do for PASS:** deploy a new worker image (see "Deploying a worker change" below), then run the benchmark (phase 0).
 
 ### Phase 2 · Camera registration that matches a real phone photo (R3). NOT STARTED
 

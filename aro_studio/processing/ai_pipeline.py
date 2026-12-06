@@ -208,6 +208,9 @@ def run_ai_pipeline(
                 "width and height relative to the length are the model's estimate from ONE view and are often wrong (often too stubby): "
                 "supply the real width/height to correct the proportions"
             )
+    photo_projection: dict[
+        str, Any
+    ] = {}  # set when colour came from the reference: the bake then projects it texel by texel too
     if ok and opts.reference is not None and not _has_colours(assets, cur):
         symmetric = (group == "vehicles") if opts.symmetric_projection is None else opts.symmetric_projection
         projected = run(
@@ -216,6 +219,7 @@ def run_ai_pipeline(
             {"action": "project_reference", "reference": opts.reference, "symmetric": symmetric},
         )
         if projected:
+            photo_projection = {"reference": opts.reference, "symmetric": symmetric}
             rep_p = (steps[-1].detail.get("report") or {}).get("projected") or [{}]
             needs_human.append(
                 "the engine returned geometry only: colour was PROJECTED from the reference photo "
@@ -260,10 +264,23 @@ def run_ai_pipeline(
                 "source_version_id": cleaned,
                 "max_faces": 25_000,
                 "bake_normals": opts.bake_normals,
+                **photo_projection,
             },
         )
         ok = textured
         baked = (steps[-1].detail.get("report") or {}) if textured else {}
+        for tp in (g.get("texel_projection") for g in baked.get("groups", [])):
+            if not tp:
+                continue
+            if tp.get("failed"):
+                needs_human.append(
+                    f"projecting the photo texel by texel failed ({tp['failed']}): the vertex-colour bake was kept"
+                )
+            else:
+                needs_human.append(
+                    f"photo projected texel by texel: {tp['observed_share']:.0%} of the surface seen in the photo, "
+                    f"{tp['mirrored_share']:.0%} mirrored from it, {tp['filled_share']:.0%} kept from the vertex-colour bake"
+                )
         if textured and not baked.get("groups"):
             # the step "succeeded" but baked nothing (e.g. the mesh had lost its colours): never present that as a texture
             reasons = (
