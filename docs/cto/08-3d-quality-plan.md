@@ -82,13 +82,33 @@ phase, not per commit.
 Every phase applies to every category. Category-specific behaviour (mirroring, wheels) is switched by the category group,
 never by one object.
 
-### Phase 0 · The benchmark (R7). NOT STARTED
+### Phase 0 · The benchmark (R7). PARTIAL (scorer built, keke baseline recorded; 24-object set not yet run)
 
 * `benchmarks/quality/<id>/photo.jpg` + `truth.json`; `scripts/quality_benchmark.py` runs the full CoreBridge → worker path
   (or the worker directly with an already-cleaned photo) and writes `benchmarks/quality/results/<date>-<commit>.json` and a
   contact sheet of renders.
 * Record today's score as the baseline before changing anything.
 * **Done when:** the baseline is committed, with the score per object and the mean.
+
+**Built (2026-12-06):**
+
+* `aro_studio/quality/benchmark.py`: `score_object` scores one finished model (the prepared GLB) against its photo with
+  the five parts of section 3. The camera is `texturing.camera.fit_camera`; coverage is the observed share from the texel
+  projection; the clean-geometry checks are `geometry.ground.find_ground_layer`, floating pieces (distance to the other
+  pieces' surfaces, both ways, over 2% of the diagonal), winding consistency and, for vehicles, the worker's wheel note.
+  `summarise` gives the mean, minimum and gates and never mixes partial scores with full ones.
+* `scripts/quality_benchmark.py <runs> --out results.json` scores a folder of runs; `benchmarks/quality/README.md`
+  gives the layout. Photos and models are not committed, only numbers.
+* `tests/test_quality_benchmark.py` (5 tests): silhouette scale, floating pieces, a clean box scoring well and a ground
+  plate costing 5 points, partial scaling, gates.
+* **Baseline** (`benchmarks/quality/results/2026-12-06-baseline-keke.json`), two keke runs made before phases 1, 2, 4 and
+  5 were deployed: run 1 **60.1/100** (looks 24 from the 6/10 review, silhouette 13.1, coverage 1.7, geometry 10,
+  game-ready 11.3); run 2 55.3, partial (no worker report). Both fail the ground check; coverage is the weakest part.
+
+**Differs from the plan above:** "looks" is passed in (CoreBridge's review score), not rendered and judged 3 × 6 views by
+the scorer, because that costs money; the 24-object set needs owner photos and about US$5 of RunPod credit.
+
+**Still to do for PASS:** collect the 24 photos, run them through the deployed worker, record the full baseline.
 
 ### Phase 1 · Texture straight from the photo, per texel (R2, R3, R4). The biggest win without any new model. PARTIAL (built, not yet deployed)
 

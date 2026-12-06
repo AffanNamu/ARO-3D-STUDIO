@@ -1,0 +1,68 @@
+{
+  "summary": {
+    "objects": 2,
+    "full": 1,
+    "partial": 1,
+    "mean": 60.1,
+    "min": 60.1,
+    "passes_gates": false,
+    "partial_mean": 55.3,
+    "partial_min": 55.3
+  },
+  "objects": [
+    {
+      "name": "keke-run1",
+      "category": "special_vehicle",
+      "looks": 24.0,
+      "silhouette": 13.1,
+      "coverage": 1.65,
+      "clean_geometry": 10.0,
+      "game_ready": 11.34,
+      "total": 60.1,
+      "partial": false,
+      "detail": {
+        "camera": {
+          "azimuth_deg": 44.0,
+          "elevation_deg": 1.0,
+          "distance": 4.0,
+          "iou": 0.9183
+        },
+        "observed_share": 0.1102,
+        "geometry_checks": {
+          "no_ground_layer": false,
+          "no_floating_pieces": true,
+          "consistent_normals": true,
+          "separate_wheels": null
+        },
+        "points_measured": "60.1 / 100"
+      }
+    },
+    {
+      "name": "keke-run2",
+      "category": "special_vehicle",
+      "looks": 24.0,
+      "silhouette": 11.19,
+      "coverage": 1.81,
+      "clean_geometry": 10.0,
+      "game_ready": null,
+      "total": 55.3,
+      "partial": true,
+      "detail": {
+        "camera": {
+          "azimuth_deg": 42.0,
+          "elevation_deg": 4.0,
+          "distance": 6.0,
+          "iou": 0.8865
+        },
+        "observed_share": 0.1207,
+        "geometry_checks": {
+          "no_ground_layer": false,
+          "no_floating_pieces": true,
+          "consistent_normals": true,
+          "separate_wheels": null
+        },
+        "points_measured": "47.0 / 85"
+      }
+    }
+  ]
+}
