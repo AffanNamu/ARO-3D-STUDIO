@@ -145,12 +145,28 @@ Keep `project_reference` for meshes that have no UVs, and as the fallback when t
 
 **Still to do for PASS:** deploy a new worker image (see "Deploying a worker change" below), then run the benchmark (phase 0).
 
-### Phase 2 · Camera registration that matches a real phone photo (R3). NOT STARTED
+### Phase 2 · Camera registration that matches a real phone photo (R3). PARTIAL (built, not yet deployed; edge-map scoring not started)
 
 * Add focal length and distance (a weak-perspective then perspective camera) to the fit, scored by silhouette IoU plus the
   distance between edge maps (Canny on the photo vs the rendered normal discontinuities).
 * Reject a view whose final IoU is under 0.80 and say so in the report, instead of projecting a misaligned photo.
 * **Acceptance:** on the benchmark, the mean IoU at the fitted camera rises, and the score's silhouette part rises.
+
+**Built (2026-12-06), `aro_studio/texturing/camera.py`:**
+* `fit_camera` starts from `fidelity.best_view` (orthographic). It then also tries perspective cameras at 6, 4 and 3 object
+  radii, over ±8° of azimuth and −9…+6° of elevation, and refines the winner in 1° steps.
+* The texel projection uses the fitted camera throughout: the 2D fit, the per-texel view direction for facing and
+  visibility, and depth order in the face-index buffer.
+* A view whose best overlap is under 0.80 is **not projected**; it is reported as `rejected`. With no usable view the bake keeps
+  the vertex-colour texture.
+* Keke, run 2: the overlap went from 0.875 (orthographic, az 46°, el 11°) to **0.887** (perspective at 6 radii, az 42°, el
+  4°). The texture now lines up well enough for the green "Keke Napep" header band and its flag to appear on the front. The
+  observed share fell from 15% to 12%, because the lower camera sees less of the top.
+* Tests: `tests/test_camera_fit.py` (4). The test photos come from the independent `utils.render` perspective renderer: a
+  close-up gets a perspective camera and a higher overlap than orthographic; a far photo stays near orthographic; a ring
+  cut-out is rejected.
+* **Not started:** scoring by edge maps (Canny on the photo against the rendered creases).
+
 
 ### Phase 3 · More views of the same object (R1). The step that removes the guessed sides
 

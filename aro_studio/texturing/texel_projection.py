@@ -6,8 +6,10 @@ shows them clearly. Here every texel of the final texture is looked up in the ph
 
 1. **Texel samples.** Every triangle is rasterised in UV space: each covered texel gets its 3D position, its interpolated normal and
    the triangle it belongs to.
-2. **Camera per view.** The orthographic view whose silhouette best matches the view's cut-out (``fidelity.best_view``, or a given
-   camera / a hint that limits the search), then the silhouette's tight box fitted onto the cut-out's tight box (as ``projection.py``).
+2. **Camera per view.** The camera whose silhouette best matches the view's cut-out (``camera.fit_camera``: orthographic or
+   perspective at a few distances, refined to 1°; or a given camera / a hint that limits the search), then the silhouette's tight
+   box fitted onto the cut-out's tight box (as ``projection.py``). A view whose best overlap is under ``camera.MIN_IOU`` is not
+   projected at all: a photo that does not line up smears.
 3. **Visibility on surfaces, not points.** The mesh is drawn into a face-index buffer in the photo's pixel space, nearest triangle
    last. A texel is visible when the triangle drawn at its pixel is its own, or lies no more than a small tolerance in front of it.
 4. **Weighted sampling.** Bilinear colour from the photo, weighted by how squarely the surface faces the camera, by the distance from
@@ -33,7 +35,7 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from aro_studio.core.errors import InvalidInputError
-from aro_studio.quality import fidelity as fd
+from aro_studio.texturing import camera as cam
 
 EDGE_NO_WEIGHT_PX = 3.0  # texels that land this close to the cut-out's edge get no weight
 EDGE_FULL_WEIGHT_PX = 14.0  # ... and full weight from here inwards
@@ -52,7 +54,9 @@ class View:
 
     image: Image.Image
     weight: float = 1.0
-    camera: tuple[float, float] | None = None  # (azimuth, elevation) in degrees, if known
+    camera: tuple | None = (
+        None  # (azimuth, elevation[, distance in object radii]) if known; distance None = orthographic
+    )
     azimuth_hint_deg: float | None = None  # search around this azimuth (generated views)
     name: str = "photo"
 
@@ -64,6 +68,8 @@ class ViewReport:
     elevation_deg: float
     silhouette_iou: float
     texels_seen: float
+    camera_distance: float | None = None  # in object radii; None = orthographic
+    rejected: bool = False  # the photo did not line up with the model (overlap under camera.MIN_IOU): not projected
 
 
 @dataclass
@@ -132,36 +138,23 @@ def rasterize_uv(meshes: list[trimesh.Trimesh], size: int) -> dict[str, np.ndarr
 # One view
 
 
-def _view_frame(az_deg: float, el_deg: float) -> tuple[np.ndarray, np.ndarray]:
-    basis = fd._basis(az_deg, el_deg)  # rows: camera right, camera up
-    az, el = np.radians(az_deg), np.radians(el_deg)
-    to_cam = np.array([np.sin(az) * np.cos(el), np.sin(el), np.cos(az) * np.cos(el)])
-    return basis, to_cam
-
-
-def _camera_for(mesh: trimesh.Trimesh, alpha: np.ndarray, view: View) -> tuple[float, float, float]:
+def _camera_for(mesh: trimesh.Trimesh, alpha: np.ndarray, view: View) -> cam.Camera:
     if view.camera is not None:
-        return float(view.camera[0]), float(view.camera[1]), float("nan")
-    if view.azimuth_hint_deg is None:
-        bv = fd.best_view(mesh, alpha)
-        return bv.azimuth_deg, bv.elevation_deg, bv.iou
+        c = tuple(view.camera)
+        return cam.Camera(float(c[0]), float(c[1]), (float(c[2]) if len(c) > 2 and c[2] is not None else None))
     # a generated view: search only near the azimuth it was asked for (a symmetric object matches its mirror view equally well)
-    hint = float(view.azimuth_hint_deg)
-    bv = fd.best_view(mesh, alpha, azimuths=np.arange(hint - 35.0, hint + 35.1, 5.0))
-    return bv.azimuth_deg, bv.elevation_deg, bv.iou
+    return cam.fit_camera(mesh, alpha, azimuth_hint_deg=view.azimuth_hint_deg)
 
 
 def _face_index_buffer(
-    mesh: trimesh.Trimesh, basis: np.ndarray, to_cam: np.ndarray, to_px, w: int, h: int, scale: float
+    mesh: trimesh.Trimesh, xy: np.ndarray, depth: np.ndarray, to_px, w: int, h: int, scale: float
 ) -> np.ndarray:
-    """Face index drawn at each pixel (-1 = none), nearest triangle drawn last (painter's algorithm, no anti-aliasing)."""
-    v = np.asarray(mesh.vertices, dtype=np.float64)
+    """Face index drawn at each pixel (-1 = none), nearest triangle drawn last (painter's algorithm, no anti-aliasing).
+    ``xy`` are the vertices' image-plane coordinates, ``depth`` their nearness to the camera (larger = nearer)."""
     faces = np.asarray(mesh.faces)
-    xy = v @ basis.T
     px, py = to_px(xy)
     px, py = px * scale, py * scale
-    depth = (v @ to_cam)[faces].mean(axis=1)  # larger = nearer the camera
-    order = np.argsort(depth)
+    order = np.argsort(depth[faces].mean(axis=1))
     img = Image.new("RGB", (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), (0, 0, 0))
     d = ImageDraw.Draw(img)
     for i in order:
@@ -178,7 +171,8 @@ def _face_index_buffer(
 def _project_view(
     mesh: trimesh.Trimesh, tex: dict[str, np.ndarray], view: View
 ) -> tuple[np.ndarray, np.ndarray, ViewReport]:
-    """Per covered texel: colour (n,3) and weight (n,) from this view."""
+    """Per covered texel: colour (n,3) and weight (n,) from this view. A fitted camera whose silhouette overlap is under
+    ``camera.MIN_IOU`` gives no weight at all (the view is reported as rejected)."""
     rgba = np.asarray(view.image.convert("RGBA"))
     alpha = rgba[..., 3] > 127
     if alpha.sum() < 100:
@@ -188,41 +182,56 @@ def _project_view(
     ys, xs = np.where(alpha)
     x0, x1, y0, y1 = float(xs.min()), float(xs.max()), float(ys.min()), float(ys.max())
 
-    az, el, iou = _camera_for(mesh, alpha, view)
-    basis, to_cam = _view_frame(az, el)
-    vxy = np.asarray(mesh.vertices, dtype=np.float64) @ basis.T
+    camera = _camera_for(mesh, alpha, view)
+    cov = tex["coverage"]
+    pos = tex["pos"][cov]
+    if camera.iou == camera.iou and camera.iou < cam.MIN_IOU:
+        rep = ViewReport(
+            view.name, camera.azimuth_deg, camera.elevation_deg, camera.iou, 0.0, camera.distance, rejected=True
+        )
+        return np.zeros((len(pos), 3), np.float32), np.zeros(len(pos)), rep
+
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    centre, radius = cam.frame(verts)
+    vxy = cam.project(verts, centre, radius, camera)
     lo, hi = vxy.min(axis=0), vxy.max(axis=0)
-    span = np.maximum(hi - lo, 1e-9)
+    span = np.maximum(hi - lo, 1e-12)
 
     def to_px(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return x0 + (xy[:, 0] - lo[0]) / span[0] * (x1 - x0), y1 - (xy[:, 1] - lo[1]) / span[1] * (y1 - y0)
 
-    cov = tex["coverage"]
-    pos = tex["pos"][cov]
     nrm = tex["normal"][cov]
     face = tex["face"][cov]
-    px, py = to_px(pos @ basis.T)
+    px, py = to_px(cam.project(pos, centre, radius, camera))
+    toward = cam.view_direction(camera.azimuth_deg, camera.elevation_deg)
+    eye = cam.eye(centre, radius, camera)
+    if eye is None:
+        to_cam = np.broadcast_to(toward, pos.shape)  # orthographic: one direction for every texel
+        vdepth = verts @ toward
+    else:
+        to_cam = eye - pos
+        to_cam = to_cam / np.linalg.norm(to_cam, axis=1, keepdims=True)
+        vdepth = -np.linalg.norm(verts - eye, axis=1)
 
     # visibility: the triangle drawn at the texel's pixel is its own, or not meaningfully in front of it
     scale = min(1.0, VIS_MAX_SIDE / max(w, h))
-    fib = _face_index_buffer(mesh, basis, to_cam, to_px, w, h, scale)
+    fib = _face_index_buffer(mesh, vxy, vdepth, to_px, w, h, scale)
     bx = np.clip((px * scale).astype(int), 0, fib.shape[1] - 1)
     by = np.clip((py * scale).astype(int), 0, fib.shape[0] - 1)
     front = fib[by, bx]
-    tri = np.asarray(mesh.vertices)[np.asarray(mesh.faces)]
-    diag = float(np.linalg.norm(np.ptp(np.asarray(mesh.vertices), axis=0)))
+    tri = verts[np.asarray(mesh.faces)]
+    diag = 2.0 * radius
     visible = front == face
     other = (~visible) & (front >= 0)
     if other.any():
-        # orthographic ray from the texel towards the camera: where does it meet the front triangle's plane?
+        # the ray from the texel towards the camera: where does it meet the front triangle's plane?
         fn = mesh.face_normals[front[other]]
         c0 = tri[front[other], 0]
-        denom = fn @ to_cam
-        t = np.where(
-            np.abs(denom) > 1e-6, ((c0 - pos[other]) * fn).sum(axis=1) / np.where(np.abs(denom) > 1e-6, denom, 1), 0.0
-        )
+        denom = np.einsum("nd,nd->n", fn, to_cam[other])
+        ok = np.abs(denom) > 1e-6
+        t = np.where(ok, ((c0 - pos[other]) * fn).sum(axis=1) / np.where(ok, denom, 1), 0.0)
         visible[other] = t <= 0.006 * diag
-    facing = (nrm @ to_cam - FACING_MIN) / (1.0 - FACING_MIN)
+    facing = (np.einsum("nd,nd->n", nrm, to_cam) - FACING_MIN) / (1.0 - FACING_MIN)
     inside = ndimage.distance_transform_edt(alpha)
     pxi = np.clip(np.round(px).astype(int), 0, w - 1)
     pyi = np.clip(np.round(py).astype(int), 0, h - 1)
@@ -236,8 +245,14 @@ def _project_view(
             [ndimage.map_coordinates(rgb[..., c], [py[use], px[use]], order=1, mode="nearest") for c in range(3)],
             axis=1,
         )
+    iou = camera.iou
     rep = ViewReport(
-        view.name, float(az), float(el), round(float(iou), 4) if iou == iou else -1.0, round(float(use.mean()), 4)
+        view.name,
+        camera.azimuth_deg,
+        camera.elevation_deg,
+        round(float(iou), 4) if iou == iou else -1.0,
+        round(float(use.mean()), 4),
+        camera.distance,
     )
     return colour, weight, rep
 
@@ -291,6 +306,13 @@ def project_views_to_texture(
         better = w > best_w
         best_w[better] = w[better]
         best_c[better] = c[better]
+    rejected = [r.name for r in report.views if r.rejected]
+    if len(rejected) == len(views):
+        raise InvalidInputError(
+            f"No view lined up with the model (best silhouette overlap under {cam.MIN_IOU:.2f}): nothing was projected."
+        )
+    if rejected:
+        report.notes.append(f"views that did not line up with the model were not projected: {', '.join(rejected)}")
     seen = wsum > 1e-6
     colours = np.zeros((n, 3), dtype=np.float32)
     mean = acc[seen] / wsum[seen, None]
