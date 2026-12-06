@@ -11,6 +11,7 @@ Response to the Master CTO Directive. Phases 0 to 2 are an evidence-graded audit
 | [04-architecture](04-architecture.md) · [schema (migration 0001)](../../aro_cloud/migrations/0001_init.sql) | ADRs, system design, job lifecycle, credits, API, storage, security, cost model | PARTIAL (implemented and tested against a real PostgreSQL in CI; not yet applied to the owner's Supabase project) |
 | [05-models-and-licensing](05-models-and-licensing.md) | candidate models, licence classes, strategy per task, capped experiments | **PARTIAL** (code and weights licences read from source; two licence texts and several dependency chains unread) |
 | [06-roadmap](06-roadmap.md) | phases 3 to 9, milestones, benchmark protocol, risks | PARTIAL (needs owner approvals) |
+| [08-3d-quality-plan](08-3d-quality-plan.md) | why models look about 25/100 today (single-photo colour, nearest-vertex bake, loose camera, ground disc), the quality benchmark and the phased fix for every object | PARTIAL (plan; phase 1 in progress) |
 
 ## Evidence grades
 

@@ -1,0 +1,285 @@
+# 08 · Making every ARO 3D model look right: diagnosis and plan (2026-12-06)
+
+**Who this is for:** the engineer working on this repository, and the agent working on CoreBridge AI (`AffanNamu/corebridge_ai`).
+**Scope:** every object ARO 3D makes (vehicles, furniture, props, buildings, street furniture, signs, anything), not one photo.
+**Status words:** PASS, PARTIAL, NOT STARTED, as in the rest of `docs/cto/`.
+
+## 1. Where we are, honestly
+
+The owner scores today's models at about **25 / 100** for how they look. The evidence agrees:
+
+* Two live end-to-end runs on 6 December 2026, both from the same photo (a yellow keke napep on a Kano street, with a driver and a
+  passenger), went through CoreBridge's new photo clean-up (people and street removed) and then this worker (TripoSG, STANDARD
+  preset, RTX 4090, about 170 s of GPU time each).
+* **The shape is recognisable:** cabin, canopy, three wheels, seats and correct proportions after `length_m`.
+* **The surface is not:** black and grey smears on the back and roof, yellow streaks across the seats, a soft or lost number
+  plate, headlights, "Keke Napep" header and side decals.
+* CoreBridge's vision review gave both models **6 / 10**, noting a "canopy flattened to a block", "headlights and front
+  features heavily degraded", "side decals lost" and "an extra ground plane fragment".
+* The worker's own validation: **75.6 / 100, NEEDS_REVIEW**. The vehicle category scored **0 / 10** (wheels fused to the body),
+  and G005 failed (inconsistent normals).
+* A ground disc came out under the model in both runs: once joined to the wheels, once floating 3 cm below them. CoreBridge now
+  removes a floating disc after the worker (`supabase/functions/aro-jobs/model3d_glb.ts` there). A joined one stays.
+
+A competitor's textured image-to-3D costs US$0.375–0.60 (see [03-meshy-competitive-audit](03-meshy-competitive-audit.md)).
+We cannot sell 25 / 100 against that.
+
+## 2. Why it looks like this (root causes, ranked by how much they cost us)
+
+Each cause is in this repository; references are to commit `f132e2c`.
+
+| # | Cause | Where | What you see |
+|---|---|---|---|
+| R1 | **Colour comes from one photo.** TripoSG makes geometry only. `project_reference` colours the mesh from the single reference image. Anything the photo cannot see is **mirrored** (vehicles) or **diffused** from neighbours. | `aro_studio/texturing/projection.py` (whole module; see its docstring, steps 4–5) | The back, the roof, the far side and the underside are guesses: smears, wrong colours, mirrored decals |
+| R2 | **Colour is stored per vertex, then baked by "nearest vertex".** The projection writes vertex colours. `bake_color_texture` then fills each texel with the colour of the **nearest source vertex** (`cKDTree.query`, no interpolation). | `aro_studio/textures/bake.py:74–130`; called from `aro_studio/processing/ai_pipeline.py` ("unwrap + bake colour from the cleaned full-resolution mesh") | Texture detail is capped by vertex spacing and comes out blocky. Text, plates, headlights and decals cannot survive, even on the side the photo shows clearly |
+| R3 | **The camera is fitted loosely.** The view is the best orthographic silhouette match, then the silhouette's bounding box is stretched onto the cut-out's. A phone photo is perspective, so near and far parts land a few percent off. | `projection.py:87–120`, `aro_studio/quality/fidelity.py:best_view` | Dark pixels (tyres, the dark cabin interior, the matte fringe) are sampled onto bright panels: the black streaks on the sides |
+| R4 | **Visibility is tested on points, not surfaces.** A coarse 256² z-buffer of vertices, dilated. | `projection.py:122–131` | Inner surfaces (seats, cabin) take colour from the outer panel in front of them and the reverse: yellow on the seats |
+| R5 | **Geometry clean-up misses ground and parts.** `remove_small_components` drops only pieces under 1% of the largest. No ground-plane cut. Wheels stay fused (`vehicles/autorig.py` cannot split them). Smoothing thickens thin parts. | `aro_studio/processing/ai_pipeline.py` (prep steps), `aro_studio/geometry/ops.py:118` | Ground disc, blocky canopy, fused wheels (vehicle checks 0 / 10) |
+| R6 | **The thumbnail is untextured** and made before CoreBridge's clean-up. | `aro_worker/runpod_handler.py` (thumbnail), `aro_studio/utils/render.py` | The Library card shows a grey model, sometimes with the disc CoreBridge removed |
+| R7 | **Nothing measures quality.** There is no fixed benchmark across object types, so no change can be shown to help or hurt. | (missing) | We find problems one photo at a time |
+
+What is **not** the main cause: TripoSG's geometry. On the keke it was the best part. Changing the engine first would leave
+R1–R4 in place, and those decide most of the score.
+
+## 3. What "fixed" means: the quality score
+
+A fixed set of photos, scored the same way on every change. This is built first (phase 0), so every later phase is measured.
+
+**Benchmark set** (`benchmarks/quality/`, 24 objects, owner-supplied or properly licensed photos, phone-quality, one per object):
+
+| Group | Objects |
+|---|---|
+| Vehicles | keke napep, saloon car, minibus (danfo), motorcycle (okada), pickup, truck |
+| Furniture | plastic chair, wooden table, sofa, office chair |
+| Props | jerrycan, generator, water tank, crate, barrel, gas cylinder |
+| Buildings and street | kiosk, small bungalow, bus-stop shelter, street lamp, road sign, bench |
+| Hard cases | a dark glossy object (black car), an object with large text or a logo (branded cooler) |
+
+Photos include a busy background and people, so CoreBridge's clean-up is part of the test. Each object has
+`truth.json` with its real length in metres and the category.
+
+**Score per object (0–100)**, computed by `scripts/quality_benchmark.py` (new):
+
+| Part | Weight | How it is measured |
+|---|---|---|
+| Looks like the photo | 40 | Render the model from the photo's fitted camera and from 5 more views (back, left, right, top three-quarter, front). A vision model compares each render with the photo using the rubric of CoreBridge's `REVIEW_PROMPT` (`aro-jobs/model3d_photo.ts`). This part = mean score × 4 |
+| Silhouette | 15 | IoU of the model's silhouette from the fitted camera with the photo's cut-out (`fidelity.py`), scaled from 0.70→0 to 0.95→15 |
+| Texture coverage | 15 | Share of texels coloured from a real or generated view, not mirrored or diffused (new report field). 15 × observed share |
+| Clean geometry | 15 | No ground disc, no floating pieces, consistent normals, wheels separate for wheeled vehicles: 15 minus 5 per failed check |
+| Game-ready | 15 | Validator `overall` / 100 × 15 (LODs, collision, Unity rules) |
+
+**Gates:**
+* **Ship ARO 3D out of preview at a mean of 70 or more, with no object under 50.**
+* A pull request that lowers the mean by more than 2 points does not merge.
+* The vision model gives different scores on repeat runs. Run it 3 times per view and use the median; the run-to-run spread
+  is recorded in the report.
+
+Cost of one benchmark run: 24 × (about US$0.10 GPU + about US$0.10 of clean-up, views and reviews) ≈ **US$5**. Run it per
+phase, not per commit.
+
+## 4. The plan, phase by phase
+
+Every phase applies to every category. Category-specific behaviour (mirroring, wheels) is switched by the category group,
+never by one object.
+
+### Phase 0 · The benchmark (R7). NOT STARTED
+
+* `benchmarks/quality/<id>/photo.jpg` + `truth.json`; `scripts/quality_benchmark.py` runs the full CoreBridge → worker path
+  (or the worker directly with an already-cleaned photo) and writes `benchmarks/quality/results/<date>-<commit>.json` and a
+  contact sheet of renders.
+* Record today's score as the baseline before changing anything.
+* **Done when:** the baseline is committed, with the score per object and the mean.
+
+### Phase 1 · Texture straight from the photo, per texel (R2, R3, R4). The biggest win without any new model
+
+Replace "photo → vertex colours → nearest-vertex bake" with "photo → texels" on the final, unwrapped mesh. New module
+`aro_studio/texturing/texel_projection.py`:
+
+1. **Unwrap first.** Decimate, then unwrap with xatlas (`textures/uv.py:unwrap_jointly`) as now.
+2. **Texel samples.** Rasterise every triangle in UV space to get, for every texel, its 3D position **and its interpolated
+   normal**. `textures/bake.py:rasterize_uv_positions` already gives positions; extend it to return the face index and
+   barycentrics.
+3. **Camera.** Fit per view: azimuth, elevation and a 2D similarity (scale and offset) by maximising silhouette IoU on the
+   full-resolution mesh. Start from `fidelity.best_view`, then refine with Nelder–Mead. A weak-perspective term (focal length)
+   is phase 2.
+4. **Visibility on surfaces.** Build a depth map per view by rasterising the mesh's triangles (not points) at the photo's
+   resolution, capped at 1024 px on the long side. A texel is visible when its depth is within a small tolerance of the map.
+5. **Sample the photo bilinearly** at each visible texel's projected position. Weight each sample by:
+   * `facing²`, where `facing = n · v`;
+   * distance from the cut-out's edge (no weight within 4 px, full weight from 16 px), which kills the matte fringe and the
+     dark-edge smears;
+   * the view's own weight (the user's photo 1.0, a generated view 0.6; see phase 3).
+6. **Blend** all views per texel by weight. Keep the most-weighted view where one dominates by 3 times, so detail is not
+   averaged away.
+7. **Fill what no view saw.** For symmetric groups only (vehicles), mirror at texel level. Then fill the rest from the
+   nearest coloured texels **in 3D**, not in UV (so UV seams do not leak). Then dilate the padding as now.
+8. **Report** `observed`, `mirrored` and `filled` shares per texel. This replaces the vertex shares in `needs_human`, and the
+   benchmark's coverage part reads it.
+
+Keep `project_reference` for meshes that have no UVs, and as the fallback when the new path fails.
+**Acceptance:**
+* Unit tests on synthetic meshes with known cameras:
+  * a cube with six differently coloured faces seen from 6 views gives each face its colour (≥ 98% of texels within ΔE 5);
+  * a 1-pixel checkerboard decal survives at 2048²;
+  * nothing leaks through occluders.
+* The keke benchmark object shows a readable plate area and header band.
+* The mean benchmark score rises.
+
+### Phase 2 · Camera registration that matches a real phone photo (R3). NOT STARTED
+
+* Add focal length and distance (a weak-perspective then perspective camera) to the fit, scored by silhouette IoU plus the
+  distance between edge maps (Canny on the photo vs the rendered normal discontinuities).
+* Reject a view whose final IoU is under 0.80 and say so in the report, instead of projecting a misaligned photo.
+* **Acceptance:** on the benchmark, the mean IoU at the fitted camera rises, and the score's silhouette part rises.
+
+### Phase 3 · More views of the same object (R1). The step that removes the guessed sides
+
+**CoreBridge side** (`aro-jobs`, using the hosted image-editing model it already uses: Qwen Image Edit 2511, Apache-2.0,
+US$0.02 per image):
+
+1. From the cleaned photo, generate **4 views** of the same object on the same plain background: back, left side, right side,
+   and a high three-quarter view (for roofs and tops).
+   * Prompt template: "the same <subject>, identical in every detail, seen from <view>".
+   * Size: `editSizeFor` the photo.
+   * Seed: fixed per job.
+2. Check each view with the vision model:
+   * same object;
+   * colours and markings consistent;
+   * nobody in it;
+   * the requested side;
+   * no new text invented.
+   Drop a failing view; never block the job on it.
+3. Send them with the photo in **schema_version 2**:
+
+```json
+{
+  "schema_version": 2,
+  "image": { "data_b64": "…", "sha256": "…", "bytes": 0, "content_type": "image/png" },
+  "views": [
+    { "data_b64": "…", "sha256": "…", "bytes": 0, "content_type": "image/png",
+      "view": "back", "azimuth_hint_deg": 180, "elevation_hint_deg": 10, "source": "generated" }
+  ]
+}
+```
+
+   * `image` stays the photo that drives geometry; TripoSG is single-image.
+   * `views` only colour the surface.
+   * Schema 1 requests keep working unchanged.
+
+**Worker side:**
+
+* Accept `views` (at most 6; same size and type checks as `image`; cut out with the same matting).
+* Register each view with phase 2, seeded by its hint (search ±35° around it), and project it in phase 1 with weight 0.6.
+* Where the photo sees a texel well, the photo wins. Where it does not, the generated views fill in, and mirroring is only the
+  last resort.
+* Record per texel whether its colour came from the photo, a generated view, a mirror or a fill. Report the shares in
+  `report.json` and in the asset meta CoreBridge saves.
+* **Honest labelling:** "parts of the surface were painted from AI-generated views of the object". CoreBridge shows this.
+
+**Risks and how they are handled:**
+
+| Risk | How it is handled |
+|---|---|
+| The editing model invents details (extra text, different wheels) | The vision check, the lower weight, and the photo's priority |
+| Logos and text appear mirrored on generated sides | The vision check asks about text; for text-heavy objects, prefer fill over a view that adds text |
+| The cost | See section 6 |
+
+**Acceptance:**
+* On the benchmark, texture coverage from real or generated views rises from today's single-view share (about 35–45% seen)
+  to ≥ 85%.
+* The "looks like the photo" part rises on the back, left, right and top renders.
+
+### Phase 4 · Geometry clean-up for every object (R5). PARTIAL (CoreBridge removes a floating disc after the fact)
+
+In the worker, before LODs and collision, so the thumbnail, the collision hull and every LOD agree:
+
+* **Ground cut.** Fit a plane to the lowest 3% of the surface. If a broad, thin region lies there, extending past the object's
+  contact points (wheels, legs, base), cut it at the contact height and remove floating pieces under it.
+  * Skip for buildings and road pieces, whose base is real.
+  * Report the area removed.
+* **Keep thin parts thin.** Make `smooth_iterations` adaptive: fewer iterations where the local thickness is small, measured
+  with a quick ray cast along the inverse normal.
+* **Wheels (wheeled vehicles only).** Find wheel candidates as near-cylindrical regions at the ground contact points; the
+  `vehicles/autorig.py` heuristics are the start. Split them into separate parts with a cap, so rigging and the vehicle
+  checks can pass.
+  * This is the hardest item. Ship the ground cut and thin parts first.
+* **Normals.** Re-orient faces consistently after every cut (G005).
+* **Acceptance:** the "clean geometry" part of the score is 15 for every non-vehicle, and ≥ 10 for vehicles.
+
+### Phase 5 · Thumbnail and previews that show the real model (R6). NOT STARTED
+
+* Render the thumbnail **textured**, from the photo's fitted camera, after every clean-up step (`render_asset_scene(...,
+  textured=True)` exists).
+* Also return a 4-view contact sheet. CoreBridge uses it for the Library card and for its review, which then judges the
+  textured model instead of a grey one.
+* Once phase 4 ships, CoreBridge's `removeGroundPieces` becomes a safety net that should find nothing.
+* **Acceptance:** CoreBridge's review runs on the textured render, and the Library card shows colour.
+
+### Phase 6 · Engine bake-off (later, only if the benchmark says geometry is the limit). NOT STARTED
+
+`scripts/engine_bakeoff.py` exists. Run it on the benchmark after phases 1–5. Licence position:
+
+* **TRELLIS.2:** evaluation only while its export imports nvdiffrast (see `aro_worker/engines/trellis2.py`).
+* **Hunyuan3D 2.x:** Tencent community licence, same territory limits as today.
+
+Do not switch engines on one photo's result.
+
+## 5. Order, owners and size
+
+| Phase | Where | Depends on | Rough size | Effect on the score (expected) |
+|---|---|---|---|---|
+| 0 Benchmark | this repo (script); photos from the owner | – | 2–3 days | baseline |
+| 1 Texel projection | this repo | 0 | 4–6 days | large: sharp detail where the photo sees |
+| 2 Camera fit | this repo | 1 | 2–3 days | medium: no smears from misalignment |
+| 3 More views | CoreBridge (views, checks, schema 2) + this repo (accept, register, project) | 1, 2 | 4–5 days | largest: the unseen sides stop being guesses |
+| 4 Geometry clean-up | this repo | 0 | 3–5 days (wheels more) | medium |
+| 5 Textured thumbnail | this repo + CoreBridge | 1 | 1 day | how it is perceived in the Library |
+| 6 Bake-off | this repo | 0–5 | 2 days + GPU | unknown until measured |
+
+Phases 1, 2 and 4 need no new external service and no GPU change. They can be built and unit-tested on CPU, then proven with
+one benchmark run.
+
+**Deploying a worker change:**
+1. Merge to the default branch.
+2. The `worker-image.yml` workflow publishes `ghcr.io/<owner>/aro-worker:<tag>`.
+3. Point the `aro-worker` RunPod endpoint (`1qb5fomdnuwz58`) at the new tag. This is the owner's step, or the agent's with
+   the owner's approval.
+4. Run the benchmark.
+5. If the score drops, point the endpoint back at the previous tag.
+
+## 6. Cost and price
+
+Per model, after phase 3:
+
+| Item | Cost |
+|---|---|
+| GPU, warm / cold start | $0.065 / $0.18 |
+| CoreBridge photo check + clean-up + clean check + review | $0.031 |
+| 4 generated views + 4 checks | $0.08 + $0.016 |
+| Extra worker CPU time for texel projection | about 10–30 s on the GPU worker: ≤ $0.01 |
+| **Total** | **≈ $0.20 warm, ≈ $0.31 cold** |
+
+At 80 credits (₦614 per model on the cheapest pack, about US$0.36 at ₦1,700), the worst case (cold start, model made twice,
+15% failures, ≈ US$0.45) would lose money. **Move ARO 3D to 100 credits when phase 3 ships.** Recompute with the numbers the
+benchmark measures, in CoreBridge's `docs/ARO_3D.md` ("Price and profit").
+
+## 7. Contracts that must not break
+
+* Schema 1 requests and results keep working; `views` is optional.
+* Result files and checks are unchanged: inline files with SHA-256, `engine.test_double`, GLB with `Raw_Mesh_LOD0..3`,
+  `Collision/COL_Hull`, `extras.aro_lod`, `extras.aro_collider`. CoreBridge's viewer depends on these extras to show only
+  LOD0.
+* New report fields are additive:
+  * `texture.observed_share`, `texture.generated_share`, `texture.mirrored_share`, `texture.filled_share`;
+  * `views_used[]`, each with its fitted camera and IoU;
+  * `geometry.ground_removed_area_m2`.
+* Licences: Qwen Image Edit 2511 is Apache-2.0 and runs in CoreBridge as a hosted call, so nothing new enters this
+  repository's runtime. No non-commercial matting or rasteriser (BRIA RMBG, nvdiffrast, nvdiffrec) may be imported. The
+  phase 1 rasteriser is our own numpy code, as `textures/bake.py` already is.
+
+## 8. Definition of done (ARO 3D leaves preview)
+
+1. The benchmark mean is ≥ 70, with no object under 50; the results file is committed.
+2. Every phase 1–5 acceptance above is met, with its test or its benchmark evidence.
+3. CoreBridge shows the photo-preparation, generated-view and review facts on each model, and the price is recomputed.
+4. The ARO 3D terms are published (CoreBridge `docs/legal/ARO_3D_TERMS.md`).
