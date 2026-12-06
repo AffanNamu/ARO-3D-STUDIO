@@ -170,6 +170,7 @@ def convert_handler(generation: Handler, prepare: Handler, export: Handler) -> H
             "validation": prep.get("validation"),
             "needs_human": prep.get("needs_human", []),
             "final_extents_m": prep.get("final_extents_m"),
+            "photo_camera": prep.get("photo_camera"),
             "preparation_steps": [{"step": s["step"], "status": s["status"]} for s in prep.get("steps", [])],
             "exports": exports,
             "export_id": glb["export_id"] if glb else None,

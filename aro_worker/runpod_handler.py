@@ -178,6 +178,8 @@ def _run(event: dict[str, Any], deps: Deps, progress: Callable[[str], None], t0:
     blobs: dict[str, bytes] = {"raw_mesh": out.raw_glb, "glb": out.prepared_glb}
     if out.thumbnail_png:
         blobs["thumbnail"] = out.thumbnail_png
+    if out.views_png and spec.inline:  # storage outputs are a fixed set of files (aro_cloud.schemas.JOB_FILES)
+        blobs["views"] = out.views_png
     blobs["report"] = json.dumps(out.report, separators=(",", ":"), default=str).encode()
     limit = int(spec.limits.get("max_glb_bytes", 150_000_000))
     for role in ("raw_mesh", "glb"):
@@ -226,8 +228,9 @@ def _decode_inline(spec: WorkerInput) -> bytes:
 
 
 def _inline_result(blobs: dict[str, bytes], engine: WorkerEngine, out: PipelineOutput, t0: float) -> dict[str, Any]:
-    """The files travel back inside the job result. The raw engine mesh is the first thing dropped when the result would be too big."""
-    order = ["glb", "thumbnail", "report", "raw_mesh"]
+    """The files travel back inside the job result. The raw engine mesh is the first thing dropped when the result would be too
+    big, then the 4-view sheet."""
+    order = ["glb", "thumbnail", "report", "views", "raw_mesh"]
     inline: dict[str, str] = {}
     used = 0
     dropped = []

@@ -267,6 +267,6 @@ def _brief(rep: dict) -> dict:
     details = {
         s["op"]: {k: v for k, v in s.items() if k != "params"}
         for s in rep.get("steps", [])
-        if s["op"] in ("align_yaw", "fit_dimensions", "smooth")
+        if s["op"] in ("align_yaw", "fit_dimensions", "smooth", "remove_ground")
     }
     return out | ({"step_details": details} if details else {})

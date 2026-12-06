@@ -50,6 +50,7 @@ class PipelineOutput:
     report: dict[str, Any]
     seconds: float
     stages: list[dict[str, Any]] = field(default_factory=list)
+    views_png: bytes | None = None  # 2x2 sheet: front, right, back, left (textured)
 
 
 def run_pipeline(
@@ -130,13 +131,15 @@ def run_pipeline(
             "validation": res.get("validation"),
             "needs_human": res.get("needs_human", []),
             "final_extents_m": res.get("final_extents_m"),
+            "photo_camera": res.get("photo_camera"),
             "preparation_steps": res.get("preparation_steps", []),
             "stages": stages,
             "engine": res.get("engine"),
             "device": res.get("device"),
             "model_ran": res.get("model_ran"),
         }
-        return PipelineOutput(prepared, raw, _thumbnail(prepared, root), report, time.time() - t0, stages)
+        thumb, views = _previews(prepared, root, res.get("photo_camera"))
+        return PipelineOutput(prepared, raw, thumb, report, time.time() - t0, stages, views)
     finally:
         ctx.close()
         shutil.rmtree(root, ignore_errors=True)
@@ -157,20 +160,61 @@ def _error_of(r: Any) -> dict[str, Any]:
     return {"code": f"HTTP_{r.status_code}", "message": "The pipeline refused the request."}
 
 
-def _thumbnail(glb: bytes, root: Path) -> bytes | None:
-    """A 512 px shaded render of LOD0 (the Studio's CPU renderer). A thumbnail must never fail a good model, so any error means none."""
+def _previews(glb: bytes, root: Path, camera: dict[str, Any] | None) -> tuple[bytes | None, bytes | None]:
+    """The thumbnail (512 px) and a 2x2 sheet of front, right, back and left (1024 px), both rendered from LOD0 **with its
+    texture**, so the Library card and CoreBridge's review see the model as it will look. The thumbnail is taken from the
+    camera the photo was matched at, when known, so it can be compared with the photo directly. A preview must never fail a
+    good model, so any error means none."""
     try:
         from aro_studio.quality.report import load_lod0
-        from aro_studio.utils.render import render_scene
 
         path = root / "prepared_for_thumbnail.glb"
         path.write_bytes(glb)
         mesh = load_lod0(path)
-        img = render_scene(
-            [(mesh, (0.80, 0.80, 0.82, 1.0))], azimuth_deg=35, elevation_deg=15, size=512, smooth_shading=True
-        )
-        buf = io.BytesIO()
-        img.convert("RGB").save(buf, "PNG")
-        return buf.getvalue()
+        colour = _texture_of(mesh)
+        az, el = 35.0, 15.0
+        if camera and camera.get("azimuth_deg") is not None:
+            az, el = float(camera["azimuth_deg"]), float(camera.get("elevation_deg") or 15.0)
+        thumb = _png(_render(mesh, colour, az, el, 512))
     except Exception:  # noqa: BLE001
+        return None, None
+    try:
+        from PIL import Image
+
+        sheet = Image.new("RGB", (1024, 1024), (238, 238, 238))
+        for i, a in enumerate((0.0, 90.0, 180.0, 270.0)):
+            sheet.paste(_render(mesh, colour, a, 15.0, 512), ((i % 2) * 512, (i // 2) * 512))
+        return thumb, _png(sheet)
+    except Exception:  # noqa: BLE001
+        return thumb, None
+
+
+def _texture_of(mesh: Any) -> Any:
+    """The mesh's base-colour texture (PIL image), tinted by its base-colour factor when that is not white; None if untextured."""
+    mat = getattr(getattr(mesh, "visual", None), "material", None)
+    tex = getattr(mat, "baseColorTexture", None) if mat is not None else None
+    if tex is None:
         return None
+    factor = getattr(mat, "baseColorFactor", None)
+    if factor is not None:
+        import numpy as np
+        from PIL import Image
+
+        f = np.asarray(factor[:3], dtype=np.float32)
+        f = f / 255.0 if f.max() > 1 else f
+        if (f < 0.999).any():
+            arr = np.asarray(tex.convert("RGB"), dtype=np.float32) * f
+            tex = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB")
+    return tex
+
+
+def _render(mesh: Any, texture: Any, az: float, el: float, size: int) -> Any:
+    from aro_studio.utils.render import render_textured
+
+    return render_textured(mesh, texture, azimuth_deg=az, elevation_deg=el, size=size)
+
+
+def _png(img: Any) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()

@@ -201,3 +201,25 @@ def test_a_real_width_and_height_reach_the_model(tmp_path, concept_png):
     assert (ev["width_m"], ev["height_m"]) == (1.8, 1.4)
     report = json.loads((tmp_path / "run" / "report.json").read_text())
     assert any("STRETCHED" in note for note in report["needs_human"])  # the report says the proportions were imposed
+
+
+def test_inline_result_carries_the_four_view_sheet_before_the_raw_mesh(monkeypatch):
+    import aro_worker.runpod_handler as h
+    from aro_worker.headless import PipelineOutput
+
+    sheet = b"\x89PNG\r\n\x1a\n" + b"v" * 64
+
+    class WithViews(StubPipeline):
+        def __call__(self, engine, image, **kw):
+            out = super().__call__(engine, image, **kw)
+            return PipelineOutput(out.prepared_glb, out.raw_glb, out.thumbnail_png, out.report, out.seconds, [], sheet)
+
+    payload = build_input(png_bytes(), engine="triposg", preset="DRAFT", category="car", length_m=None, seed=None)
+    out = handle({"input": payload}, Deps(cfg(), lambda n: FakeAsTripoSG(), pipeline=WithViews()))
+    assert base64.b64decode(out["inline_files"]["views"]) == sheet
+    assert [f["role"] for f in out["files"]] == ["glb", "thumbnail", "report", "views", "raw_mesh"]
+    # tight on space: the raw mesh goes first, the sheet stays
+    used = sum(len(out["inline_files"][r]) for r in ("glb", "thumbnail", "report", "views"))
+    monkeypatch.setattr(h, "INLINE_OUTPUT_MAX_B64", used + 10)
+    out2 = handle({"input": payload}, Deps(cfg(), lambda n: FakeAsTripoSG(), pipeline=WithViews()))
+    assert out2["not_returned"] == ["raw_mesh"] and "views" in out2["inline_files"]

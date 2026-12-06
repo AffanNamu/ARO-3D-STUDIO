@@ -118,3 +118,90 @@ def render_asset_scene(scene, *, textured: bool = True, **kw) -> Image.Image:
                 col = np.clip(faces_rgb * tint, 0, 1)
         items.append((m, col))
     return render_scene(items, **kw)
+
+
+def render_textured(
+    mesh: trimesh.Trimesh,
+    texture: Image.Image | None,
+    *,
+    azimuth_deg: float = 35.0,
+    elevation_deg: float = 15.0,
+    size: int = 512,
+    background=(238, 238, 238),
+    fov_deg: float = 28.0,
+    base_rgb=(0.80, 0.80, 0.82),
+    supersample: int = 2,
+) -> Image.Image:
+    """Render one mesh with its base-colour texture sampled **per pixel** (z-buffer, perspective, same camera as
+    ``render_scene``), lit with its smooth normals. Without UVs or a texture it is drawn in ``base_rgb``. UVs use the Studio
+    convention (v up), as trimesh loads glTF."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    fcs = np.asarray(mesh.faces)
+    s = size * supersample
+    center = (v.min(0) + v.max(0)) / 2
+    radius = np.linalg.norm(v.max(0) - v.min(0)) / 2
+    az, el = np.radians(azimuth_deg), np.radians(elevation_deg)
+    dist = radius / np.tan(np.radians(fov_deg) / 2) * 1.05
+    eye = center + dist * np.array([np.sin(az) * np.cos(el), np.sin(el), np.cos(az) * np.cos(el)])
+    r, u, f = _look_at(eye, center)
+    rel = v - eye
+    cx, cy, cz = rel @ r, rel @ u, rel @ f
+    scale = (s / 2) / np.tan(np.radians(fov_deg) / 2)
+    zs = np.maximum(cz, 1e-6)
+    px = s / 2 + cx / zs * scale
+    py = s / 2 - cy / zs * scale
+
+    uv = getattr(mesh.visual, "uv", None)
+    tex = None
+    if texture is not None and uv is not None and len(uv) == len(v):
+        tex = np.asarray(texture.convert("RGB"), dtype=np.float32) / 255.0
+        uv = np.asarray(uv, dtype=np.float64) % 1.0
+    vn = np.asarray(mesh.vertex_normals, dtype=np.float64)
+    light = np.array([0.4, 0.8, 0.5])
+    light /= np.linalg.norm(light)
+    lit = 0.38 + 0.62 * np.clip(np.abs(vn @ light), 0, 1)  # two-sided: thin shells are seen from both sides
+
+    zbuf = np.full((s, s), np.inf)
+    out = np.empty((s, s, 3), dtype=np.float32)
+    out[:] = np.asarray(background, dtype=np.float32) / 255.0
+    for t in np.where((cz[fcs] > 0.01).all(axis=1))[0]:
+        a, b, c = fcs[t]
+        x0, x1 = int(max(0, np.floor(min(px[a], px[b], px[c])))), int(min(s - 1, np.ceil(max(px[a], px[b], px[c]))))
+        y0, y1 = int(max(0, np.floor(min(py[a], py[b], py[c])))), int(min(s - 1, np.ceil(max(py[a], py[b], py[c]))))
+        if x1 < x0 or y1 < y0:
+            continue
+        den = (py[b] - py[c]) * (px[a] - px[c]) + (px[c] - px[b]) * (py[a] - py[c])
+        if abs(den) < 1e-12:
+            continue
+        xs, ys = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
+        w0 = ((py[b] - py[c]) * (xs - px[c]) + (px[c] - px[b]) * (ys - py[c])) / den
+        w1 = ((py[c] - py[a]) * (xs - px[c]) + (px[a] - px[c]) * (ys - py[c])) / den
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+        if not inside.any():
+            continue
+        # perspective-correct interpolation
+        iz = w0 / zs[a] + w1 / zs[b] + w2 / zs[c]
+        z = 1.0 / np.where(iz > 0, iz, 1e-12)
+        sl = (slice(y0, y1 + 1), slice(x0, x1 + 1))
+        near = inside & (z < zbuf[sl])
+        if not near.any():
+            continue
+        p0, p1, p2 = (w0 / zs[a] * z)[near], (w1 / zs[b] * z)[near], (w2 / zs[c] * z)[near]
+        shade = p0 * lit[a] + p1 * lit[b] + p2 * lit[c]
+        if tex is not None:
+            tu = p0 * uv[a, 0] + p1 * uv[b, 0] + p2 * uv[c, 0]
+            tv = p0 * uv[a, 1] + p1 * uv[b, 1] + p2 * uv[c, 1]
+            th, tw = tex.shape[:2]
+            col = tex[
+                np.clip(((1.0 - tv) * (th - 1)).round().astype(int), 0, th - 1),
+                np.clip((tu * (tw - 1)).round().astype(int), 0, tw - 1),
+            ]
+        else:
+            col = np.broadcast_to(np.asarray(base_rgb, dtype=np.float32), (int(near.sum()), 3))
+        zb = zbuf[sl]
+        zb[near] = z[near]
+        o = out[sl]
+        o[near] = np.clip(col * shade[:, None], 0, 1)
+    img = Image.fromarray((out * 255).round().astype(np.uint8), "RGB")
+    return img.resize((size, size), Image.Resampling.LANCZOS) if supersample > 1 else img

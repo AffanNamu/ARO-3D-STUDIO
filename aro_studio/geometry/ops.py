@@ -252,15 +252,26 @@ def remove_non_manifold(mesh: trimesh.Trimesh, max_rounds: int = 8) -> tuple[tri
 
 # -- smoothing / optimisation -----------------------------------------------------------------
 def smooth(
-    mesh: trimesh.Trimesh, iterations: int = 5, lamb: float = 0.5, nu: float = 0.53
+    mesh: trimesh.Trimesh, iterations: int = 5, lamb: float = 0.5, nu: float = 0.53, protect_thin: bool = False
 ) -> tuple[trimesh.Trimesh, OpReport]:
-    """Taubin smoothing (low-pass without the shrinkage of plain Laplacian smoothing)."""
+    """Taubin smoothing (low-pass without the shrinkage of plain Laplacian smoothing).
+
+    With ``protect_thin``, thin parts (mirrors, poles, legs, handles) get as little as a fifth of the smoothing, so they are
+    not rounded off or shrunk (``geometry.ground.thin_part_weights``)."""
     if not 1 <= iterations <= 100:
         raise InvalidInputError("iterations must be 1-100.")
     out = mesh.copy()
     trimesh.smoothing.filter_taubin(out, lamb=lamb, nu=nu, iterations=iterations)
+    details: dict[str, Any] = {"iterations": iterations}
+    if protect_thin and len(mesh.vertices):
+        from aro_studio.geometry.ground import thin_part_weights
+
+        v0 = np.asarray(mesh.vertices, dtype=np.float64)
+        w = thin_part_weights(mesh)
+        out.vertices = v0 + w[:, None] * (np.asarray(out.vertices) - v0)
+        details["thin_vertex_share"] = round(float((w < 0.999).mean()), 4)
     shift = float(np.linalg.norm(np.asarray(out.vertices) - np.asarray(mesh.vertices), axis=1).max())
-    return out, _report("smooth", mesh, out, iterations=iterations, max_vertex_shift=shift)
+    return out, _report("smooth", mesh, out, max_vertex_shift=shift, **details)
 
 
 def decimate(

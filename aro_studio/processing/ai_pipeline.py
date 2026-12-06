@@ -51,6 +51,13 @@ class AIPipelineOptions:
     bake_normals: bool = (
         False  # transfer the dense mesh's fine detail into a normal map (for engines with accurate dense geometry)
     )
+    remove_ground: bool = (
+        True  # cut a ground disc/plate the engine added under the object (never for buildings, roads, bridges)
+    )
+    protect_thin_parts: bool = True  # smooth thin parts (mirrors, poles, legs) less, so they keep their shape
+
+
+REAL_BASE_CATEGORIES = frozenset({"building", "road", "bridge"})  # their flat base is part of the object
 
 
 @dataclass
@@ -101,6 +108,22 @@ def choose_axes(extents: np.ndarray, opts: AIPipelineOptions) -> tuple[str, str,
         f"forward axis guessed as the longest horizontal extent ({fwd}); WHICH END IS THE FRONT cannot be determined automatically - review the 6-view renders and re-run with --forward if reversed"
     )
     return up, fwd, notes
+
+
+def _photo_camera(steps: list[StepRecord]) -> dict[str, float] | None:
+    """The camera the reference photo was matched at (texel projection in the bake), in the final model's frame: the bake runs
+    after the last rotation, so the thumbnail can be rendered from where the photo was taken."""
+    for st in reversed(steps):
+        for g in (st.detail.get("report") or {}).get("groups", []) or []:
+            views = (g.get("texel_projection") or {}).get("views") or []
+            if views:
+                v = views[0]
+                return {
+                    "azimuth_deg": float(v["azimuth_deg"]),
+                    "elevation_deg": float(v["elevation_deg"]),
+                    "silhouette_iou": float(v.get("silhouette_iou", -1.0)),
+                }
+    return None
 
 
 def run_ai_pipeline(
@@ -171,6 +194,10 @@ def run_ai_pipeline(
     prep_steps: list[dict[str, Any]] = [{"op": "orient", "params": {"up": up, "forward": fwd}}]
     if opts.auto_align_yaw and not opts.forward:
         prep_steps.append({"op": "align_yaw"})
+    category = str(raw_scene.manifest.category)
+    if opts.remove_ground and category not in REAL_BASE_CATEGORIES:
+        # before the scale: a ground disc wider than the object would otherwise set its length
+        prep_steps.append({"op": "remove_ground"})
     prep_steps.append({"op": "scale", "params": {"length_m": opts.length_m, "axis": "Z"}})
     if opts.width_m is not None or opts.height_m is not None:
         prep_steps.append({"op": "fit_dimensions", "params": {"width_m": opts.width_m, "height_m": opts.height_m}})
@@ -186,7 +213,12 @@ def run_ai_pipeline(
     ]
     if opts.smooth_iterations > 0:
         # low-pass the iso-surface noise at FULL resolution (before decimation, so facets are not baked in); the raw version is untouched
-        prep_steps += [{"op": "smooth", "params": {"iterations": int(opts.smooth_iterations)}}]
+        prep_steps += [
+            {
+                "op": "smooth",
+                "params": {"iterations": int(opts.smooth_iterations), "protect_thin": opts.protect_thin_parts},
+            }
+        ]
     ok = run("geometry: orient + scale + pivot + cleanup + fill holes + smooth", "geometry", {"steps": prep_steps})
     if steps:
         details = ((steps[-1].detail.get("report") or {}).get("step_details")) or {}
@@ -196,6 +228,12 @@ def run_ai_pipeline(
                 f"footprint aligned to the axes by rotating {yaw['yaw_deg']:+.1f} deg about the up axis (long side = forward, footprint {yaw['footprint_long_m']:.3g} x {yaw['footprint_short_m']:.3g})"
                 if yaw.get("aligned")
                 else f"footprint NOT yaw-aligned: {yaw.get('reason', 'not applicable')}"
+            )
+        ground = details.get("remove_ground")
+        if ground is not None and ground.get("found"):
+            needs_human.append(
+                f"a ground disc/plate under the object was REMOVED ({sum(ground['removed_triangles'].values()):,} triangles, "
+                f"covering {ground['layer_cover']:.0%} of the footprint): check that no real base was cut"
             )
         fit = details.get("fit_dimensions")
         if fit is not None:
@@ -381,6 +419,7 @@ def run_ai_pipeline(
         "final_version_id": final_version,
         "validation": validation,
         "final_extents_m": [round(float(x), 4) for x in assets.load_scene(cur).combined().extents] if ok else None,
+        "photo_camera": _photo_camera(steps),
         "steps": [s.__dict__ for s in steps],
         "options": {k: v for k, v in opts.__dict__.items() if k != "vehicle_spec"},
     }

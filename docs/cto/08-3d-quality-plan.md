@@ -209,7 +209,7 @@ US$0.02 per image):
   to ≥ 85%.
 * The "looks like the photo" part rises on the back, left, right and top renders.
 
-### Phase 4 · Geometry clean-up for every object (R5). PARTIAL (CoreBridge removes a floating disc after the fact)
+### Phase 4 · Geometry clean-up for every object (R5). PARTIAL (ground cut and thin parts built, not yet deployed; wheels not started)
 
 In the worker, before LODs and collision, so the thumbnail, the collision hull and every LOD agree:
 
@@ -226,7 +226,26 @@ In the worker, before LODs and collision, so the thumbnail, the collision hull a
 * **Normals.** Re-orient faces consistently after every cut (G005).
 * **Acceptance:** the "clean geometry" part of the score is 15 for every non-vehicle, and ≥ 10 for vehicles.
 
-### Phase 5 · Thumbnail and previews that show the real model (R6). NOT STARTED
+**Built (2026-12-06), `aro_studio/geometry/ground.py`:**
+* **Ground cut** (`remove_ground` scene step, run right after `orient`/`align_yaw` and before `scale`, so a disc wider than
+  the object cannot set its length). It looks at the model from above in thin slices of 1% of its height. A ground layer is
+  a slice at the very bottom that covers at least 25% of the footprint, at most 6% of the height thick, with the next 4
+  slices at most 40% as full. That means wheels or legs, then air. Everything below the layer's top is removed, plus any
+  loose piece left at ground level.
+  * Not cut: a real flat base, because walls rise from it (a crate or a cabinet on a plinth); objects standing on legs or
+    wheels; flat objects (height under 15% of the length). Buildings, roads and bridges never get the step.
+  * Checked on both keke runs. Run 1's disc, fused to the wheels (which CoreBridge's after-the-fact remover could not
+    touch), is cut at 3.5% of the height (848 triangles); run 2's separate disc is cut at 4.5% (1,222 triangles).
+  * `needs_human` reports how many triangles were removed.
+* **Thin parts:** `smooth(protect_thin=True)` smooths rod-like parts at 20% strength (mirror stalks, poles, legs, handles).
+  A rod is found by stepping inwards (the far side is close) and then sideways (the surface wraps around). Thin flat panels
+  keep full smoothing: on the keke about 80% of the surface is thinner than 1.5 cm, and protecting all of it would switch
+  smoothing off.
+* Tests: `tests/test_ground.py` (11).
+* **Not started:** splitting fused wheels.
+
+
+### Phase 5 · Thumbnail and previews that show the real model (R6). PARTIAL (built, not yet deployed)
 
 * Render the thumbnail **textured**, from the photo's fitted camera, after every clean-up step (`render_asset_scene(...,
   textured=True)` exists).
@@ -234,6 +253,22 @@ In the worker, before LODs and collision, so the thumbnail, the collision hull a
   textured model instead of a grey one.
 * Once phase 4 ships, CoreBridge's `removeGroundPieces` becomes a safety net that should find nothing.
 * **Acceptance:** CoreBridge's review runs on the textured render, and the Library card shows colour.
+
+**Built (2026-12-06):**
+* `utils/render.py:render_textured` is a small z-buffer renderer with perspective-correct UVs. It samples the texture per pixel,
+  where the old renderer used one grey per triangle. `aro_worker/headless.py:_previews` renders:
+  * the 512 px thumbnail from the camera the photo was matched at. The pipeline result now carries `photo_camera` from the
+    texel projection;
+  * a 1024 px 2×2 sheet: front, right, back, left.
+  * Together they take about 11 s on CPU.
+* The sheet travels back as the inline file `views`. In inline mode it is dropped before the raw mesh when space is short. The
+  storage-URL contract's fixed file set is unchanged.
+* CoreBridge checks the sheet's checksum, saves it as `views.png` and records `meta.views_path`. Its review already compares
+  the photo with the thumbnail, so it now judges the textured model from the photo's angle. Deleting a 3D asset now also
+  deletes its thumbnail, views, report and cleaned photo.
+* Tests: `tests/test_previews.py` (4) and `tests/cloud/test_direct_test.py` (views inline). In CoreBridge: `model3d_test.ts`
+  and `assets_test.ts`.
+
 
 ### Phase 6 · Engine bake-off (later, only if the benchmark says geometry is the limit). NOT STARTED
 

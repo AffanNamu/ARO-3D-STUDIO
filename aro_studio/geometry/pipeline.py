@@ -30,7 +30,7 @@ PART_OPS: dict[str, Callable[..., tuple[trimesh.Trimesh, ops.OpReport]]] = {
     "decimate": ops.decimate,
 }
 # Operations applied to the whole scene with one matrix so parts stay aligned.
-SCENE_OPS = {"orient", "align_yaw", "scale", "fit_dimensions", "uniform_scale", "set_pivot"}
+SCENE_OPS = {"orient", "align_yaw", "scale", "fit_dimensions", "uniform_scale", "set_pivot", "remove_ground"}
 
 STANDARD_CLEANUP: list[dict[str, Any]] = [
     {"op": "remove_invalid"},
@@ -133,6 +133,25 @@ def _shape_op(work: Scene, name: str, params: dict[str, Any], b: np.ndarray) -> 
     raise InvalidInputError(f"Unknown scene operation '{name}'.")  # pragma: no cover
 
 
+def _remove_ground(work: Scene, params: dict[str, Any]) -> tuple[Scene, dict[str, Any]]:
+    """Cut a ground disc/plate off the whole scene (all parts at one height, +Y up: run after ``orient``)."""
+    from aro_studio.geometry.ground import cut_below, find_ground_layer
+
+    meshes = [m for m in work.meshes.values() if len(m.faces)]
+    layer = find_ground_layer(meshes, up=1)
+    rep: dict[str, Any] = {"op": "remove_ground", "params": params, **layer.to_dict(), "removed_triangles": {}}
+    if not layer.found:
+        return work, rep
+    allv = np.concatenate([np.asarray(m.vertices) for m in meshes])
+    y0, h = float(allv[:, 1].min()), float(np.ptp(allv[:, 1]))
+    for name, mesh in list(work.meshes.items()):
+        new, removed = cut_below(mesh, float(layer.cut_height), up=1, debris_height=y0 + 0.08 * h)
+        if removed and len(new.faces):
+            work.meshes[name] = new
+            rep["removed_triangles"][name] = removed
+    return work, rep
+
+
 def _scene_op(work: Scene, name: str, params: dict[str, Any], group: str) -> tuple[Scene, dict[str, Any]]:
     b = scene_bounds(work)
     if name == "orient":
@@ -141,6 +160,8 @@ def _scene_op(work: Scene, name: str, params: dict[str, Any], group: str) -> tup
         return out, {"op": name, "params": params}
     if name in ("align_yaw", "fit_dimensions"):
         return _shape_op(work, name, params, b)
+    if name == "remove_ground":
+        return _remove_ground(work, params)
     if name == "scale":
         length = float(params["length_m"])
         axis = params.get("axis", "Z").upper()
