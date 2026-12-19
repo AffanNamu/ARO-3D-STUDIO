@@ -228,7 +228,7 @@ def test_push_goes_to_a_separate_branch_with_only_the_evidence_folder(tmp_path):
 
 def test_push_refuses_unsafe_requests(tmp_path):
     remote, work = _evidence_repo(tmp_path)
-    for branch in ("claude/zen-johnson-je3dzk", "main", "claude/work"):
+    for branch in ("claude/zen-johnson-je3dzk", "main", "Main", "MASTER", "claude/work"):
         r = _push(work, "--branch", branch)
         assert r.returncode != 0 and "refusing to push" in (r.stdout + r.stderr)
     assert _push(work, "--branch", "evidence/x", token="").returncode != 0  # no token, no push

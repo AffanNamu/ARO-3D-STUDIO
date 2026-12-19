@@ -22,7 +22,7 @@ Python 3.10+, git, and (for part F) Node.js 20+.
 ```
 git clone https://github.com/AffanNamu/ARO-3D-STUDIO.git
 cd ARO-3D-STUDIO
-git checkout claude/zen-johnson-je3dzk
+git checkout main
 python -m venv .venv
 source .venv/bin/activate            # Windows PowerShell:  .venv\Scripts\Activate.ps1
 pip install -r requirements.txt -r requirements-cloud.txt

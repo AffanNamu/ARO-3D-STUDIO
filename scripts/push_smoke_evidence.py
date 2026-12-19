@@ -47,7 +47,8 @@ def validate(repo: Path, branch: str, allow_double: bool) -> dict:
     if ev.get("mode") != "real_engine" and not allow_double:
         raise SystemExit("refusing: evidence is not from the real engine (a test double is not inference evidence)")
     current = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-    if branch in PROTECTED or branch.startswith("claude/") or branch == current:
+    # case-insensitive: GitHub branch filters are case-sensitive, so a stray "Main" or "MASTER" must be refused too
+    if branch.lower() in PROTECTED or branch.startswith("claude/") or branch == current:
         raise SystemExit(f"refusing to push to '{branch}': use a separate evidence branch (e.g. evidence/smoke-<date>)")
     big = [
         str(p.relative_to(repo))

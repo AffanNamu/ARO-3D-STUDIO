@@ -6,7 +6,7 @@ name: Worker image
 
 on:
   push:
-    branches: [main, claude/zen-johnson-je3dzk]
+    branches: [main]
     paths:
       - worker/runpod/**
       - aro_worker/**
