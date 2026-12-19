@@ -19,7 +19,7 @@ evidence has been committed. The processing code downstream of inference is prov
 
 ```bash
 git clone https://github.com/AffanNamu/ARO-3D-STUDIO && cd ARO-3D-STUDIO
-git checkout Main
+git checkout main
 CONCEPT_IMAGE=/path/to/concept.png PINNED_BY="you@example.com" scripts/verify_on_gpu_host.sh
 ```
 

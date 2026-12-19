@@ -27,7 +27,7 @@ Every command below runs on **your** computer, so your secrets never leave it. Y
 ```
 git clone https://github.com/AffanNamu/ARO-3D-STUDIO.git
 cd ARO-3D-STUDIO
-git checkout Main
+git checkout main
 python -m venv .venv
 source .venv/bin/activate            # Windows PowerShell:  .venv\Scripts\Activate.ps1
 pip install -r requirements.txt -r requirements-cloud.txt
