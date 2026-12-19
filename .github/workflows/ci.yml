@@ -91,6 +91,7 @@ jobs:
   e2e:
     name: Browser end-to-end
     runs-on: ubuntu-latest
+    permissions: { contents: write }  # TEMPORARY (viewer PR): lets the step below push screenshots to a scratch branch
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -106,6 +107,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: e2e-screenshots, path: e2e-shots }
+      # TEMPORARY (viewer PR): copy the screenshots to a scratch branch so they can be fetched through the GitHub API
+      - if: always() && github.event_name == 'push' && github.ref_name == 'studio/viewer-modes'
+        run: |
+          mkdir /tmp/shots && cp e2e-shots/*.png /tmp/shots/
+          git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan tmp-viewer-shots && git rm -rfq . && cp /tmp/shots/*.png . && git add *.png
+          git commit -qm "e2e screenshots (scratch, delete me)" && git push -f origin tmp-viewer-shots
 
   blender:
     name: Blender export round trip (FBX / USD / .blend re-imported by Blender)
