@@ -9,6 +9,9 @@ pipeline source (microsoft/TRELLIS.2). Licensing notes that matter for a commerc
   monetary gain". Upstream ``o_voxel.postprocess.to_glb`` imports it (it rasterises into UV space to bake textures), so this engine is
   EVALUATION ONLY until an nvdiffrast-free export exists (docs/cto/05-models-and-licensing.md). An earlier version of this comment said
   commercial use was fine; that was wrong;
+* **2026-12-19:** this worker no longer uses ``to_glb``. :func:`export_game_mesh` does the same shape clean-up with CuMesh (MIT) and
+  samples the colours from the voxel attributes with FlexGEMM (MIT); nvdiffrast is blocked in the process (:func:`block_nvdiffrast`),
+  so any use of it fails loudly instead of running. Verified on the keke photo on an A40: same look as upstream's export;
 * ``nvdiffrec`` (installed by the upstream setup script, used only to RENDER previews) is NON-COMMERCIAL: this worker never imports it and
   the install script does not install it;
 * the upstream pipeline config loads ``briaai/RMBG-2.0`` (CC BY-NC 4.0) as its background remover in ``from_pretrained``; a cut-out input
@@ -19,12 +22,13 @@ pipeline source (microsoft/TRELLIS.2). Licensing notes that matter for a commerc
 from __future__ import annotations
 
 import importlib.util
+import io
 import logging
 import os
-import tempfile
+import sys
 import time
+import types
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from PIL import Image
@@ -33,6 +37,69 @@ from aro_worker.engines.base import Cancelled, WorkerEngine, WorkerResult, gpu_i
 
 log = logging.getLogger("aro_worker")
 REPO_ID = "microsoft/TRELLIS.2-4B"
+AABB = ((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))  # the unit cube TRELLIS.2 generates in
+
+
+class _Blocked(types.ModuleType):
+    """Stands in for nvdiffrast: importing it works (upstream modules import it at the top), using it raises."""
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise RuntimeError(
+            f"nvdiffrast is research/evaluation-only and blocked in this worker (tried {self.__name__}.{name})"
+        )
+
+
+def block_nvdiffrast() -> None:
+    """Make every use of nvdiffrast fail in this process, installed or not (call before importing trellis2 or o_voxel)."""
+    root, sub = _Blocked("nvdiffrast"), _Blocked("nvdiffrast.torch")
+    root.__dict__["torch"] = sub
+    sys.modules["nvdiffrast"], sys.modules["nvdiffrast.torch"] = root, sub
+
+
+def export_game_mesh(mesh: Any, target_faces: int) -> bytes:
+    """TRELLIS.2's output as a vertex-coloured GLB (+Y up), without nvdiffrast.
+
+    TRELLIS.2's raw surface is a set of open sheets with doubled walls; generic clean-up (hole filling, smoothing, non-manifold
+    repair) frays those into spikes. So, as upstream's ``to_glb`` does: close small holes, rebuild ONE closed surface by dual
+    contouring in a narrow band around it, and simplify (all CuMesh, MIT). The base colour is then sampled from the voxel attributes
+    (FlexGEMM, MIT) at each new vertex after snapping it back onto the original surface, as upstream does for its texels.
+    """
+    import cumesh
+    import numpy as np
+    import torch
+    import trimesh
+
+    v, f = mesh.vertices.cuda(), mesh.faces.cuda()
+    cm = cumesh.CuMesh()
+    cm.init(v, f)
+    cm.fill_holes(max_hole_perimeter=3e-2)
+    v, f = cm.read()
+    bvh = cumesh.cuBVH(v, f)
+    aabb = torch.tensor(AABB, dtype=torch.float32, device="cuda")
+    vs = mesh.voxel_size
+    vs = vs if torch.is_tensor(vs) else torch.tensor(vs, dtype=torch.float32, device="cuda")
+    res = int(((aabb[1] - aabb[0]) / vs).round().int().max().item())
+    scale = (aabb[1] - aabb[0]).max().item()
+    cm.init(
+        *cumesh.remeshing.remesh_narrow_band_dc(
+            v, f, center=aabb.mean(0), scale=(res + 3) / res * scale, resolution=res, band=1, project_back=0.0, bvh=bvh
+        )
+    )
+    cm.simplify(int(target_faces))
+    v2, f2 = cm.read()
+    _, fid, uvw = bvh.unsigned_distance(v2.float(), return_uvw=True)
+    snapped = (v[f[fid.long()].long()] * uvw.unsqueeze(-1)).sum(dim=1)
+    attrs = mesh.query_attrs(snapped.float())
+    base = np.clip(attrs[:, mesh.layout["base_color"]].float().cpu().numpy() * 255, 0, 255).astype(np.uint8)
+    verts = v2.cpu().numpy().astype(np.float64)
+    verts[:, 1], verts[:, 2] = verts[:, 2].copy(), -verts[:, 1].copy()  # Z-up -> glTF Y-up, as upstream's export
+    colours = np.concatenate([base, np.full((len(base), 1), 255, np.uint8)], axis=1)
+    out = trimesh.Trimesh(verts, f2.cpu().numpy(), vertex_colors=colours, process=False)
+    buf = io.BytesIO()
+    out.export(buf, file_type="glb")
+    return buf.getvalue()
 
 
 class Trellis2Engine(WorkerEngine):
@@ -54,9 +121,11 @@ class Trellis2Engine(WorkerEngine):
     def presets(self) -> dict[str, dict[str, Any]]:
         return {
             # pipeline_type values are the pipeline's own: '512', '1024_cascade', '1536_cascade' (README: ~17 s at 1024, ~60 s at 1536 on H100)
-            "DRAFT": {"pipeline_type": "512", "target_faces": 200_000, "texture_size": 2048, "seed": 42},
-            "STANDARD": {"pipeline_type": "1024_cascade", "target_faces": 400_000, "texture_size": 4096, "seed": 42},
-            "HIGH": {"pipeline_type": "1536_cascade", "target_faces": 1_000_000, "texture_size": 4096, "seed": 42},
+            # target_faces is the size of the closed surface handed to the Studio, which then makes the game mesh (about 24,000
+            # triangles) and bakes the texture from it: 200,000 keeps the colour detail the 1536 grid has (measured on the keke, A40)
+            "DRAFT": {"pipeline_type": "1024_cascade", "target_faces": 100_000, "seed": 42},
+            "STANDARD": {"pipeline_type": "1536_cascade", "target_faces": 200_000, "seed": 42},
+            "HIGH": {"pipeline_type": "1536_cascade", "target_faces": 400_000, "seed": 42},
         }
 
     def available(self) -> tuple[bool, list[str]]:
@@ -86,6 +155,7 @@ class Trellis2Engine(WorkerEngine):
 
     def load(self) -> None:
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        block_nvdiffrast()
         from trellis2.pipelines import Trellis2ImageTo3DPipeline
 
         self._pipe = Trellis2ImageTo3DPipeline.from_pretrained(REPO_ID)
@@ -132,31 +202,11 @@ class Trellis2Engine(WorkerEngine):
         mesh = self._pipe.run(
             require_cutout(image), seed=int(s["seed"]), pipeline_type=s["pipeline_type"], preprocess_image=True
         )[0]
-        mesh.simplify(16_777_216)  # nvdiffrast limit, as in the upstream example
+        mesh.simplify(16_777_216)  # the cap upstream applies before its export
         if cancelled():
             raise Cancelled()
-        progress(0.75, f"Extracting a textured GLB ({s['target_faces']:,} faces, {s['texture_size']} px)")
-        import o_voxel
-
-        glb = o_voxel.postprocess.to_glb(
-            vertices=mesh.vertices,
-            faces=mesh.faces,
-            attr_volume=mesh.attrs,
-            coords=mesh.coords,
-            attr_layout=mesh.layout,
-            voxel_size=mesh.voxel_size,
-            aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-            decimation_target=int(s["target_faces"]),
-            texture_size=int(s["texture_size"]),
-            remesh=True,
-            remesh_band=1,
-            remesh_project=0,
-            verbose=False,
-        )
-        with tempfile.TemporaryDirectory() as td:
-            out = Path(td) / "out.glb"
-            glb.export(str(out), extension_webp=False)  # PNG textures: readable by every importer
-            data = out.read_bytes()
+        progress(0.75, f"Rebuilding a closed surface and sampling its colours ({s['target_faces']:,} faces)")
+        data = export_game_mesh(mesh, int(s["target_faces"]))
         peak = int(torch.cuda.max_memory_allocated() / 2**20)
         torch.cuda.empty_cache()
         progress(1.0, "done")
@@ -166,7 +216,7 @@ class Trellis2Engine(WorkerEngine):
                 "settings": s,
                 "seconds": round(time.perf_counter() - t0, 2),
                 "peak_vram_allocated_mb": peak,
-                "pbr": True,
+                "pbr": False,  # base colour only, as vertex colours: the Studio bakes the texture
                 "gpu": gpu_info(),
             },
         )
