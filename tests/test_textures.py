@@ -66,6 +66,29 @@ def test_unwrap_timeout_maps_to_resource_limit(monkeypatch, tmp_path):
         unwrap_jointly({"s": trimesh.creation.icosphere(1)}, timeout_s=0.5)
 
 
+def test_unwrap_for_a_texture_size_leaves_a_gap_between_charts():
+    """Charts packed edge to edge bleed into each other under bilinear filtering and mip-maps: with a resolution they keep a gap."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    m = unwrap_jointly({"s": coloured_sphere(3)}, resolution=512, padding=8)["s"]
+    uv, faces = np.asarray(m.visual.uv), np.asarray(m.faces)
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    n = len(uv)
+    _, chart = connected_components(coo_matrix((np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(n, n)))
+    assert chart.max() > 0  # a sphere needs several charts
+    # dense samples on every triangle, labelled by chart; the nearest sample of ANOTHER chart must be several texels away
+    w = np.random.default_rng(0).dirichlet((1, 1, 1), 40)
+    pts = (w[None, :, :, None] * uv[faces][:, None, :, :]).sum(2).reshape(-1, 2)
+    lab = np.repeat(chart[faces[:, 0]], len(w))
+    tree = cKDTree(pts)
+    d, j = tree.query(pts, k=40)
+    other = lab[j] != lab[:, None]
+    gap_texels = (np.where(other, d, np.inf).min()) * 512
+    assert gap_texels > 4, gap_texels
+
+
 def test_bake_projects_colour_from_source():
     s = coloured_sphere(3)
     uvm = unwrap_jointly({"s": s})["s"]

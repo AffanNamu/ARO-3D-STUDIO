@@ -13,6 +13,8 @@ from aro_studio.textures.bake import ALLOWED_RESOLUTIONS, bake_color_texture
 from aro_studio.textures.normal_bake import bake_normal_map
 from aro_studio.textures.uv import DEFAULT_MAX_FACES, unwrap_jointly
 
+CHART_GAP_TEXELS = 8  # texels between UV charts, so mip-maps down to 1/8 size do not mix neighbouring charts
+
 
 def _set_texture(scene: Scene, name: str, data: bytes, channel: str, colorspace: str, fmt: str = "png") -> TextureDef:
     im = tp.open_image(data)
@@ -100,7 +102,12 @@ def bake_scene_textures(
             report["skipped"].append({"material": mat_name, "reason": "no vertex colours to bake"})
             continue
         source_mesh = as_mesh(trimesh.util.concatenate(src_meshes)) if len(src_meshes) > 1 else src_meshes[0]
-        unwrapped = unwrap_jointly({m: scene.meshes[m] for m in members}, max_faces=max_faces)
+        unwrapped = unwrap_jointly(
+            {m: scene.meshes[m] for m in members},
+            max_faces=max_faces,
+            resolution=resolution,
+            padding=max(2 * padding, CHART_GAP_TEXELS),
+        )
         png, stats = bake_color_texture(list(unwrapped.values()), source_mesh, resolution, padding)
         if views:
             png, stats["texel_projection"] = _project_views(
