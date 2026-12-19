@@ -35,6 +35,8 @@ FEATURE_WEIGHT = 0.7
 SEEN_WEIGHT, HELD_OUT_WEIGHT = 0.4, 0.6
 BACKGROUND = (128, 128, 128)
 EMBED_MODEL = "facebook/dinov2-base"
+# the only checkpoints the score loads, each pinned to one Hugging Face commit (bandit B615)
+EMBED_REVISIONS = {"facebook/dinov2-base": "f9e44c814b77203eaa57a6bdbbd535f21ede1415"}
 
 
 class Embedder(Protocol):
@@ -197,11 +199,12 @@ class DinoEmbedder:
         import torch
         from transformers import AutoImageProcessor, AutoModel
 
-        if not model.startswith("facebook/dinov2-"):
+        if model not in EMBED_REVISIONS:
             raise ValueError("only the Apache-2.0 DINOv2 checkpoints are allowed here")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.processor = AutoImageProcessor.from_pretrained(model)
-        self.model = AutoModel.from_pretrained(model).to(self.device).eval()
+        rev = EMBED_REVISIONS[model]
+        self.processor = AutoImageProcessor.from_pretrained(model, revision=rev)
+        self.model = AutoModel.from_pretrained(model, revision=rev).to(self.device).eval()
 
     def embed(self, images: list[Image.Image]) -> np.ndarray:
         import torch

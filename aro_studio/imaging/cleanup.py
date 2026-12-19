@@ -41,13 +41,12 @@ DETECTOR_MODEL = os.environ.get("ARO_CLEANUP_DETECTOR", "IDEA-Research/grounding
 SEGMENTER_MODEL = os.environ.get("ARO_CLEANUP_SEGMENTER", "facebook/sam-vit-base")
 INPAINTER_REPO = os.environ.get("ARO_CLEANUP_INPAINTER", "Carve/LaMa-ONNX")
 INPAINTER_FILE = "lama_fp32.onnx"
+# The only checkpoints this module loads, each pinned to one Hugging Face commit so a change upstream can never swap the weights
+# under us (bandit B615). Another checkpoint is added here together with its commit id.
 ALLOWED_MODELS = {
-    "IDEA-Research/grounding-dino-tiny",
-    "IDEA-Research/grounding-dino-base",
-    "facebook/sam-vit-base",
-    "facebook/sam-vit-large",
-    "facebook/sam-vit-huge",
-    "Carve/LaMa-ONNX",
+    "IDEA-Research/grounding-dino-tiny": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+    "facebook/sam-vit-base": "70c1a07f894ebb5b307fd9eaaee97b9dfc16068f",
+    "Carve/LaMa-ONNX": "c3c0c9e468934d62e79c329e35d82dd09ff8c444",
 }
 
 # Words the detector understands better than the catalogue's category names.
@@ -237,8 +236,9 @@ class GroundingDinoDetector:
         from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
 
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.processor = AutoProcessor.from_pretrained(_check(model))
-        self.model = AutoModelForZeroShotObjectDetection.from_pretrained(model).to(self.device).eval()
+        rev = ALLOWED_MODELS[_check(model)]
+        self.processor = AutoProcessor.from_pretrained(model, revision=rev)
+        self.model = AutoModelForZeroShotObjectDetection.from_pretrained(model, revision=rev).to(self.device).eval()
         self.box_threshold = box_threshold
 
     def detect(self, image: Image.Image, phrases: list[str]) -> list[Box]:
@@ -280,8 +280,9 @@ class SamSegmenter:
         from transformers import SamModel, SamProcessor
 
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.processor = SamProcessor.from_pretrained(_check(model))
-        self.model = SamModel.from_pretrained(model).to(self.device).eval()
+        rev = ALLOWED_MODELS[_check(model)]
+        self.processor = SamProcessor.from_pretrained(model, revision=rev)
+        self.model = SamModel.from_pretrained(model, revision=rev).to(self.device).eval()
 
     def segment(self, image: Image.Image, boxes: list[Box]) -> list[np.ndarray]:
         import torch
@@ -308,7 +309,7 @@ class LamaInpainter:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
 
-        path = hf_hub_download(_check(repo), filename)
+        path = hf_hub_download(_check(repo), filename, revision=ALLOWED_MODELS[repo])
         avail = ort.get_available_providers()
         prov = providers or [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in avail]
         self.session = ort.InferenceSession(path, providers=prov)
