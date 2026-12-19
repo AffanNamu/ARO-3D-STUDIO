@@ -83,6 +83,25 @@ def test_bake_projects_colour_from_source():
     )
 
 
+def test_bake_takes_the_colour_of_the_side_the_surface_faces_on_thin_sheets():
+    """A canopy 1 mm thick: yellow outside (facing up), black inside. The top surface must bake yellow, not the nearer black."""
+    top = trimesh.creation.box((1.0, 0.001, 1.0)).subdivide().subdivide()
+    up = np.asarray(top.vertex_normals)[:, 1] > 0
+    col = np.where(up[:, None], [230, 190, 20, 255], [10, 10, 10, 255]).astype(np.uint8)
+    top.visual = trimesh.visual.ColorVisuals(mesh=top, vertex_colors=col)
+    # the target is the upper face only, offset a little downwards (decimation moves surfaces), so the nearest vertex is often below
+    target = trimesh.creation.box((1.0, 0.001, 1.0))
+    keep = np.asarray(target.face_normals)[:, 1] > 0.9
+    target = trimesh.Trimesh(target.vertices, target.faces[keep], process=False)
+    target.apply_translation((0, -0.0004, 0))
+    uvm = unwrap_jointly({"t": target.subdivide().subdivide()})["t"]
+    png, stats = bake_color_texture([uvm], top, 512)
+    img = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+    _, cov = rasterize_uv_positions([uvm], 512)
+    baked = img[cov].astype(int)
+    assert (np.abs(baked - [230, 190, 20]).max(1) < 10).mean() > 0.98, stats
+
+
 def test_bake_requires_uv_colours_and_valid_resolution():
     s = coloured_sphere(1)
     with pytest.raises(InvalidInputError, match="UV"):
