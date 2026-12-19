@@ -189,7 +189,7 @@ def render_textured(
             continue
         p0, p1, p2 = (w0 / zs[a] * z)[near], (w1 / zs[b] * z)[near], (w2 / zs[c] * z)[near]
         shade = p0 * lit[a] + p1 * lit[b] + p2 * lit[c]
-        if tex is not None:
+        if tex is not None and uv is not None:
             tu = p0 * uv[a, 0] + p1 * uv[b, 0] + p2 * uv[c, 0]
             tv = p0 * uv[a, 1] + p1 * uv[b, 1] + p2 * uv[c, 1]
             th, tw = tex.shape[:2]

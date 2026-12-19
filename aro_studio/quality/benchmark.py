@@ -139,7 +139,8 @@ def score_object(
     detail: dict[str, Any] = {"camera": camera.to_dict()}
 
     observed = 0.0
-    if getattr(mesh.visual, "uv", None) is not None and len(mesh.visual.uv) == len(mesh.vertices):
+    uv = getattr(mesh.visual, "uv", None)
+    if uv is not None and len(uv) == len(mesh.vertices):
         try:
             _, rep = project_views_to_texture(
                 [mesh],
@@ -162,10 +163,12 @@ def score_object(
     game = None if overall is None else float(np.clip(float(overall), 0, 100)) / 100.0 * 15.0
     looks_pts = None if looks is None else float(np.clip(looks, 0, 10)) * 4.0
 
+    silhouette = silhouette_points(camera.iou)
+    coverage = 15.0 * float(np.clip(observed, 0, 1))
     parts = {
         "looks": (looks_pts, 40.0),
-        "silhouette": (silhouette_points(camera.iou), 15.0),
-        "coverage": (15.0 * float(np.clip(observed, 0, 1)), 15.0),
+        "silhouette": (silhouette, 15.0),
+        "coverage": (coverage, 15.0),
         "clean_geometry": (clean, 15.0),
         "game_ready": (game, 15.0),
     }
@@ -177,8 +180,8 @@ def score_object(
         name=name,
         category=category,
         looks=None if looks_pts is None else round(looks_pts, 2),
-        silhouette=round(parts["silhouette"][0], 2),
-        coverage=round(parts["coverage"][0], 2),
+        silhouette=round(silhouette, 2),
+        coverage=round(coverage, 2),
         clean_geometry=round(clean, 2),
         game_ready=None if game is None else round(game, 2),
         total=round(total, 1),

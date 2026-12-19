@@ -140,12 +140,13 @@ def _remove_ground(work: Scene, params: dict[str, Any]) -> tuple[Scene, dict[str
     meshes = [m for m in work.meshes.values() if len(m.faces)]
     layer = find_ground_layer(meshes, up=1)
     rep: dict[str, Any] = {"op": "remove_ground", "params": params, **layer.to_dict(), "removed_triangles": {}}
-    if not layer.found:
+    if not layer.found or layer.cut_height is None:
         return work, rep
+    cut_height = float(layer.cut_height)
     allv = np.concatenate([np.asarray(m.vertices) for m in meshes])
     y0, h = float(allv[:, 1].min()), float(np.ptp(allv[:, 1]))
     for name, mesh in list(work.meshes.items()):
-        new, removed = cut_below(mesh, float(layer.cut_height), up=1, debris_height=y0 + 0.08 * h)
+        new, removed = cut_below(mesh, cut_height, up=1, debris_height=y0 + 0.08 * h)
         if removed and len(new.faces):
             work.meshes[name] = new
             rep["removed_triangles"][name] = removed

@@ -26,7 +26,7 @@ The report says, per texel, how much was observed, mirrored and filled. Nothing 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import trimesh
@@ -282,7 +282,7 @@ def project_views_to_texture(
         raise InvalidInputError("Texel projection needs at least one view.")
     if base is not None and base.shape[:2] != (size, size):
         raise InvalidInputError(f"The base texture is {base.shape[1]}x{base.shape[0]}, not {size}x{size}.")
-    whole = trimesh.util.concatenate(meshes) if len(meshes) > 1 else meshes[0]
+    whole = cast(trimesh.Trimesh, trimesh.util.concatenate(meshes)) if len(meshes) > 1 else meshes[0]
     tex = rasterize_uv(meshes, size)
     cov = tex["coverage"]
     n = int(cov.sum())
