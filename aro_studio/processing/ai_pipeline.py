@@ -48,6 +48,7 @@ class AIPipelineOptions:
     validation_intersections: bool = False
     reference: Any = None  # PIL RGBA cut-out of the source image: geometry-only engines get their colour projected from it (never serialised)
     symmetric_projection: bool | None = None  # mirror the seen side onto the unseen one; None = yes for vehicles only
+    photo_overlay: bool = True  # the engine painted the whole object: lay the photo's own detail over the part the photo saw squarely (never mirrored)
     bake_normals: bool = (
         False  # transfer the dense mesh's fine detail into a normal map (for engines with accurate dense geometry)
     )
@@ -266,6 +267,11 @@ def run_ai_pipeline(
             )
         else:
             needs_human.append("projecting the reference colours failed (see the step detail): the mesh has no colour")
+    elif ok and opts.reference is not None and opts.photo_overlay:
+        # the engine's own colours stay wherever the photo did not see the surface squarely; the bake projects the photo over the rest
+        # (texel_projection blends it with the engine's texture by how squarely each texel was seen). Mirroring would copy the seen
+        # side's lettering onto the other side, so it is off here.
+        photo_projection = {"reference": opts.reference, "symmetric": False}
     cleaned = cur
     ok = ok and run(
         "geometry: decimate for texturing",
