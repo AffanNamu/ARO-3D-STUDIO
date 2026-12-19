@@ -5,7 +5,7 @@ Reviewed 2026-10-10 against the tracked files of branch `claude/zen-johnson-je3d
 ## Visibility — needs the owner's decision
 
 The GitHub API reports `AffanNamu/ARO-3D-STUDIO` as **public** (`private: false`). The repository's *default branch is
-`main`* (until 2026-12-19 it was the agent branch `claude/zen-johnson-je3dzk`, which is kept but no longer the default). Everything committed here is therefore world-readable. The assistant has not changed
+`Main`* (capital M; until 2026-12-19 it was the agent branch `claude/zen-johnson-je3dzk`, which is kept but no longer the default). Everything committed here is therefore world-readable. The assistant has not changed
 visibility. If the project is meant to be proprietary, make the repository private (Settings → General → Danger zone) before
 adding anything else; if it is meant to be open, choose a licence (below).
 
