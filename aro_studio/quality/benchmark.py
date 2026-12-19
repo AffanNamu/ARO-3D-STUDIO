@@ -4,7 +4,7 @@ One finished model (the prepared GLB), the photo it was made from and the worker
 
 | Part              | Max | How                                                                                          |
 |-------------------|-----|----------------------------------------------------------------------------------------------|
-| looks             | 40  | a vision model's 0-10 verdict of the textured model against the photo (CoreBridge's review) x 4 |
+| looks             | 40  | automatic (quality.looks: DINOv2 + colour against every photo) or a passed-in 0-10 rating x 4   |
 | silhouette        | 15  | overlap at the fitted camera (texturing.camera.fit_camera), 0.70 -> 0 ... 0.95 -> 15            |
 | coverage          | 15  | 15 x the share of the surface the photo really shows (texel projection: observed, not mirrored) |
 | clean geometry    | 15  | 15 - 5 per failed check: ground layer, floating pieces, normals, separate wheels (vehicles)     |
@@ -120,8 +120,14 @@ def score_object(
     report: dict[str, Any] | None = None,
     looks: float | None = None,
     texture_size: int = 512,
+    embedder: Any = None,
+    extra_photos: list[tuple[str, Image.Image, float | None]] | None = None,
 ) -> ObjectScore:
-    """Score one finished model (the prepared GLB) against the photo it was made from."""
+    """Score one finished model (the prepared GLB) against the photo it was made from.
+
+    ``looks`` (0-10) is a hand or vision-model rating. Without it, and with an ``embedder`` (``quality.looks.DinoEmbedder``), the
+    looks part is measured automatically (``quality.looks.looks_score``) against the photo and against ``extra_photos``
+    (name, photo, azimuth hint): photos of the same object that the model was NOT built from, which test the hidden sides."""
     from aro_studio.assets.taxonomy import get_category
     from aro_studio.quality.report import load_lod0
     from aro_studio.texturing.camera import fit_camera
@@ -162,6 +168,19 @@ def score_object(
     overall = (report.get("validation") or {}).get("overall")
     game = None if overall is None else float(np.clip(float(overall), 0, 100)) / 100.0 * 15.0
     looks_pts = None if looks is None else float(np.clip(looks, 0, 10)) * 4.0
+    if looks_pts is None and embedder is not None:
+        from aro_studio.quality.looks import Reference, looks_score
+
+        refs = [Reference(cut, "photo")]
+        for nm, im, hint in extra_photos or []:
+            refs.append(Reference(photo_cutout(im), nm, azimuth_hint_deg=hint, held_out=True))
+        tex = getattr(getattr(mesh.visual, "material", None), "baseColorTexture", None)
+        try:
+            lr = looks_score(mesh, tex, refs, embedder)
+            looks_pts = lr.points
+            detail["looks_auto"] = lr.to_dict()
+        except Exception as e:  # noqa: BLE001
+            detail["looks_error"] = f"{type(e).__name__}: {e}"
 
     silhouette = silhouette_points(camera.iou)
     coverage = 15.0 * float(np.clip(observed, 0, 1))

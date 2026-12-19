@@ -266,7 +266,9 @@ class GroundingDinoDetector:
                     target_sizes=[image.size[::-1]],
                 )[0]
             for box, score in zip(res["boxes"].tolist(), res["scores"].tolist(), strict=False):
-                boxes.append(Box(*box, score=float(score), label=phrase))
+                boxes.append(
+                    Box(float(box[0]), float(box[1]), float(box[2]), float(box[3]), score=float(score), label=phrase)
+                )
         return boxes
 
 
@@ -288,7 +290,7 @@ class SamSegmenter:
         inputs = self.processor(image, input_boxes=prompt, return_tensors="pt").to(self.device)
         with torch.no_grad():
             out = self.model(**inputs, multimask_output=True)
-        masks = self.processor.image_processor.post_process_masks(
+        masks = getattr(self.processor, "image_processor").post_process_masks(  # noqa: B009
             out.pred_masks.cpu(), inputs["original_sizes"].cpu(), inputs["reshaped_input_sizes"].cpu()
         )[0]  # (boxes, 3, H, W)
         scores = out.iou_scores.cpu()[0]  # (boxes, 3)
