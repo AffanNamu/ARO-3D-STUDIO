@@ -106,9 +106,19 @@ def geometry_checks(mesh: trimesh.Trimesh, category_group: str, report: dict[str
 
 def photo_cutout(photo: Image.Image, size: int = 1024) -> Image.Image:
     """The photo's cut-out (RGBA), made the way the worker makes it."""
+    return _cutout(photo, size)[0]
+
+
+def _cutout(photo: Image.Image, size: int = 1024) -> tuple[Image.Image, bool]:
+    """The cut-out and whether the background was really removed. When it was not (a busy photo and no matting model), the
+    "cut-out" is the whole frame: the engine then models the background too (a box with the photo on it), and the outline
+    check would compare that box with the same full frame and pass it."""
     from aro_studio.imaging.preprocess import PreprocessOptions, preprocess
 
-    return preprocess(photo.convert("RGB"), PreprocessOptions(output_size=size)).rgba
+    pre = preprocess(photo.convert("RGB"), PreprocessOptions(output_size=size))
+    kept = any("background kept" in str(s.get("warning", "")) for s in pre.steps)
+    alpha = np.asarray(pre.rgba.getchannel("A"))
+    return pre.rgba, not kept and bool((alpha < 128).mean() > 0.02)
 
 
 def score_object(
@@ -139,7 +149,7 @@ def score_object(
         group = get_category(category).group
     except Exception:  # noqa: BLE001
         group = "other"
-    cut = photo_cutout(photo)
+    cut, cut_ok = _cutout(photo)
     alpha = np.asarray(cut)[..., 3] > 127
     camera = fit_camera(mesh, alpha)
     detail: dict[str, Any] = {"camera": camera.to_dict()}
@@ -184,6 +194,12 @@ def score_object(
 
     silhouette = silhouette_points(camera.iou)
     coverage = 15.0 * float(np.clip(observed, 0, 1))
+    if not cut_ok:
+        # the photo was never cut out, so the model (and this check) include its background: no outline or coverage points
+        detail["background_not_removed"] = True
+        silhouette = coverage = 0.0
+        if looks is None and looks_pts is not None:
+            looks_pts = 0.0  # a box with the photo printed on it looks "like the photo" to an image model
     parts = {
         "looks": (looks_pts, 40.0),
         "silhouette": (silhouette, 15.0),
