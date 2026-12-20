@@ -9,7 +9,7 @@ from aro_studio.core.tm import as_mesh, has_vertex_colors
 from aro_studio.scene.model import TextureDef
 from aro_studio.scene.store import Scene
 from aro_studio.textures import process as tp
-from aro_studio.textures.bake import ALLOWED_RESOLUTIONS, bake_color_texture
+from aro_studio.textures.bake import ALLOWED_RESOLUTIONS, ColourSource, bake_color_texture, colour_source
 from aro_studio.textures.normal_bake import bake_normal_map
 from aro_studio.textures.uv import DEFAULT_MAX_FACES, unwrap_jointly
 
@@ -58,6 +58,26 @@ def _project_views(
         return png, {"failed": f"{type(e).__name__}: {e}", "kept": "the vertex-colour bake"}
 
 
+def part_colours(scene: Scene, part: str, probe: bool = False) -> ColourSource | bool | None:
+    """What colours the part ``part`` of ``scene`` carries, for baking: its vertex colours, else its own base-colour texture.
+
+    With ``probe`` only whether it has any (True/False), without building the points.
+    """
+    mesh = scene.meshes[part]
+    if has_vertex_colors(mesh):
+        return True if probe else colour_source(mesh)
+    p = scene.manifest.part(part)
+    mat = scene.manifest.material(p.material) if p is not None and p.material else None
+    tex_name = (mat.textures or {}).get("base_color") if mat is not None else None
+    tex = scene.manifest.texture(tex_name) if tex_name else None
+    data = scene.texture_data.get(tex.file) if tex is not None else None
+    if data is None or getattr(mesh.visual, "uv", None) is None:
+        return False if probe else None
+    if probe:
+        return True
+    return colour_source(mesh, tp.open_image(data))
+
+
 def bake_scene_textures(
     scene: Scene,
     *,
@@ -93,22 +113,21 @@ def bake_scene_textures(
         groups.setdefault(p.material or "unassigned", []).append(n)
     report: dict = {"groups": [], "skipped": []}
     for gi, (mat_name, members) in enumerate(groups.items()):
-        src_meshes = [
-            src_scene.meshes[m]
-            for m in (members if source is None else src_scene.meshes)
-            if m in src_scene.meshes and has_vertex_colors(src_scene.meshes[m])
-        ]
-        if not src_meshes:
-            report["skipped"].append({"material": mat_name, "reason": "no vertex colours to bake"})
+        src_names = [m for m in (members if source is None else src_scene.meshes) if m in src_scene.meshes]
+        found = [cs for m in src_names if (cs := part_colours(src_scene, m)) is not None]
+        if not found:
+            report["skipped"].append({"material": mat_name, "reason": "no vertex colours or colour texture to bake"})
             continue
-        source_mesh = as_mesh(trimesh.util.concatenate(src_meshes)) if len(src_meshes) > 1 else src_meshes[0]
+        source_colours = ColourSource.concat(found) if len(found) > 1 else found[0]
+        coloured = [src_scene.meshes[m] for m in src_names if part_colours(src_scene, m, probe=True)]
+        source_mesh = as_mesh(trimesh.util.concatenate(coloured)) if len(coloured) > 1 else coloured[0]
         unwrapped = unwrap_jointly(
             {m: scene.meshes[m] for m in members},
             max_faces=max_faces,
             resolution=resolution,
             padding=max(2 * padding, CHART_GAP_TEXELS),
         )
-        png, stats = bake_color_texture(list(unwrapped.values()), source_mesh, resolution, padding)
+        png, stats = bake_color_texture(list(unwrapped.values()), source_colours, resolution, padding)
         if views:
             png, stats["texel_projection"] = _project_views(
                 list(unwrapped.values()), views, png, resolution, padding, symmetric

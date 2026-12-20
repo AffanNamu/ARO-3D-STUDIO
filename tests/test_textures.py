@@ -260,3 +260,56 @@ def test_textured_face_colours_follow_the_uv_layout():
     assert (
         textured_face_colors(plain, buf.getvalue()) is None
     )  # no UVs: the caller falls back to the flat material colour
+
+
+def test_bake_from_a_textured_source_keeps_the_detail_of_its_texture():
+    """A source whose colour lives in an image (TRELLIS.2's per-texel bake, an uploaded textured model) bakes texel for texel.
+
+    Two triangles stand for the source's large faces, painted with a fine checkerboard: as vertex colours the four corners would
+    give one flat grey, so the stripes surviving into the target texture show that the image itself is sampled.
+    """
+    import numpy as np
+    import trimesh
+    from PIL import Image
+
+    from aro_studio.textures.bake import colour_source
+
+    quad = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], faces=[[0, 1, 2], [0, 2, 3]], process=False
+    )
+    quad.visual = trimesh.visual.TextureVisuals(uv=np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float64))
+    yy, xx = np.mgrid[0:512, 0:512]
+    checker = (((xx // 32) + (yy // 32)) % 2 * 255).astype(np.uint8)
+    img = Image.fromarray(np.stack([checker] * 3, axis=-1))
+    target = quad.copy()
+    target.visual = trimesh.visual.TextureVisuals(uv=np.array([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]))
+    png, stats = bake_color_texture([target], colour_source(quad, img), 512, padding=0)
+    out = np.asarray(Image.open(io.BytesIO(png)).convert("L"))[60:450, 60:450]
+    assert stats["coverage"] > 0.5
+    assert (out < 40).mean() > 0.3 and (out > 215).mean() > 0.3  # black and white squares, not a blended grey
+
+
+def test_attribute_maps_sample_the_field_at_every_texel():
+    """The per-texel bake used for TRELLIS.2's voxel colours: stripes 2 cm wide on a 1 m square stay sharp in a 512 px map.
+
+    The square has only 4 corners, so one value per vertex could not show a single stripe.
+    """
+    import numpy as np
+    import trimesh
+
+    from aro_studio.textures.bake import bake_attribute_maps
+
+    quad = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], faces=[[0, 1, 2], [0, 2, 3]], process=False
+    )
+    quad.visual = trimesh.visual.TextureVisuals(uv=np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float64))
+
+    def field(p):
+        on = (np.floor(p[:, 0] / 0.02) % 2).astype(np.float64)
+        return {"base_color": np.stack([on, on, on], axis=1), "roughness": np.full(len(p), 0.5)}
+
+    maps, stats = bake_attribute_maps(quad, field, 512)
+    row = maps["base_color"][256, :, 0]
+    assert stats["coverage"] > 0.95
+    assert maps["roughness"].shape == (512, 512, 1) and abs(int(maps["roughness"][100, 100, 0]) - 128) <= 1
+    assert (np.abs(np.diff(row.astype(int))) > 200).sum() >= 45  # ~50 sharp black/white edges across the square

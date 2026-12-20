@@ -71,10 +71,11 @@ class StepRecord:
 
 
 def _has_colours(assets, version_id: str) -> bool:
-    from aro_studio.core.tm import has_vertex_colors
+    """Whether the engine's mesh carries its own colours: vertex colours, or a base-colour texture with UVs."""
+    from aro_studio.textures.pipeline import part_colours
 
     scene = assets.load_scene(version_id)
-    return any(has_vertex_colors(m) for m in scene.meshes.values())
+    return any(part_colours(scene, name, probe=True) for name in scene.meshes)
 
 
 def default_up_axis(provenance) -> str:
