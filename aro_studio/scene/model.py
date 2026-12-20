@@ -132,7 +132,7 @@ class PivotDef(_M):
 class WheelDef(_M):
     name: str
     axle: str
-    side: Literal["left", "right"]
+    side: Literal["left", "right", "center"]  # center: a single wheel on the centreline (trikes, motorcycles)
     position: Vec3  # wheel centre
     radius: float = Field(gt=0.0)
     width: float = Field(gt=0.0)

@@ -717,3 +717,15 @@ def test_secrets_never_logged(tmp_path, caplog):
     assert "abc123" not in redact("Authorization: Bearer abc123")
     assert "hunter2" not in redact("password=hunter2")
     assert Path("/dev/null").exists()
+
+
+def test_keke_template_reference(api):
+    c, _ = api
+    _, a = new_asset(c, "special_vehicle", "Keke")
+    r = c.post(f"/api/assets/{a['asset_id']}/reference/keke", json={"length_m": 2.8})
+    assert r.status_code == 201, r.text
+    v = c.get(f"/api/assets/{a['asset_id']}").json()["versions"][0]
+    assert v["operation"] == "reference.keke"
+    _, t = new_asset(c)
+    assert c.post(f"/api/assets/{t['asset_id']}/reference/keke").status_code == 400
+    assert c.post(f"/api/assets/{a['asset_id']}/reference/keke", json={"length_m": 9}).status_code == 422

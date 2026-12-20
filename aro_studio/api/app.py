@@ -25,6 +25,7 @@ from aro_studio.api.schemas import (
     DuplicateBody,
     ExportBody,
     GenerateBody,
+    KekeTemplateBody,
     ProcessBody,
     ProjectCreate,
     ProjectPatch,
@@ -54,6 +55,7 @@ from aro_studio.processing.ai_pipeline import default_up_axis
 from aro_studio.processing.service import OPERATIONS
 from aro_studio.scene.model import Provenance
 from aro_studio.security.filenames import sanitize_filename, slugify
+from aro_studio.vehicles.keke import KekeParams, build_keke, colours_from_photo
 from aro_studio.vehicles.titan480 import build_titan480
 
 log = get_logger("api")
@@ -786,6 +788,38 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             description="Procedural reference model (not AI-generated)",
         )
         return v
+
+    @app.post("/api/assets/{aid}/reference/keke", status_code=201)
+    def create_keke_template(aid: str, b: KekeTemplateBody | None = None, c: StudioContext = C):
+        """Create the ARO KEKE *template*: a hand-built clean model whose colours can come from a project photo and whose
+        size can be set. It is not AI output and says so."""
+        b = b or KekeTemplateBody()
+        asset = c.assets.get_asset(aid)
+        if asset["category"] != "special_vehicle":
+            raise InvalidInputError(
+                "The keke template is a special vehicle; create the asset in the 'special_vehicle' category."
+            )
+        params = KekeParams()
+        for key, attr in (("length_m", "length"), ("width_m", "width"), ("height_m", "height")):
+            if getattr(b, key) is not None:
+                setattr(params, attr, getattr(b, key))
+        note = "Original procedurally authored ARO KEKE template. NOT an AI reconstruction."
+        if b.source_sha256:
+            photo = c.sources.open(asset["project_id"], b.source_sha256)
+            cut = preprocess(photo, PreprocessOptions(remove_background="auto", output_size=384)).image
+            params.colours = colours_from_photo(cut.convert("RGBA"))
+            note += " Paint colours taken from the source photo."
+        sc = build_keke(asset["name"], params)
+        sc.manifest.provenance = Provenance(
+            source="procedural_reference", input_image_sha256=b.source_sha256, note=note
+        )
+        return c.assets.add_version(
+            aid,
+            sc,
+            stage=Stage.RAW,
+            operation="reference.keke",
+            description="Keke template (hand-built, not AI-generated)",
+        )
 
     # -- engines & generation ---------------------------------------------------------------------
     @app.get("/api/engines")

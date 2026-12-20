@@ -59,6 +59,15 @@ class ProcessBody(BaseModel):
     priority: int = Field(5, ge=1, le=9)
 
 
+class KekeTemplateBody(BaseModel):
+    """Optional fitting for the keke template: a source photo of the project sets its paint colours, sizes are in metres."""
+
+    source_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    length_m: float | None = Field(None, ge=2.0, le=4.0)
+    width_m: float | None = Field(None, ge=1.0, le=2.0)
+    height_m: float | None = Field(None, ge=1.4, le=2.4)
+
+
 class AutoProcessBody(BaseModel):
     """Settings for a non-destructive prepare/optimise/validate pass on a raw mesh."""
 
