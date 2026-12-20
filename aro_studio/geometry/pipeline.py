@@ -11,7 +11,7 @@ import trimesh
 from aro_studio.assets.taxonomy import get_category
 from aro_studio.core.cancellation import CancellationToken
 from aro_studio.core.errors import InvalidInputError
-from aro_studio.geometry import ops
+from aro_studio.geometry import doctor, ops
 from aro_studio.geometry.inspect import MeshReport, inspect_mesh
 from aro_studio.scene.store import Scene
 from aro_studio.scene.transform import scene_bounds, stretch_scene, transform_scene
@@ -28,6 +28,7 @@ PART_OPS: dict[str, Callable[..., tuple[trimesh.Trimesh, ops.OpReport]]] = {
     "remove_non_manifold": ops.remove_non_manifold,
     "smooth": ops.smooth,
     "decimate": ops.decimate,
+    "mesh_doctor": doctor.doctor_op,  # inspect, repair, re-check (bounded rounds; never makes the mesh worse)
 }
 # Operations applied to the whole scene with one matrix so parts stay aligned.
 SCENE_OPS = {"orient", "align_yaw", "scale", "fit_dimensions", "uniform_scale", "set_pivot", "remove_ground"}

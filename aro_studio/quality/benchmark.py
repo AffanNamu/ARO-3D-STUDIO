@@ -7,12 +7,18 @@ One finished model (the prepared GLB), the photo it was made from and the worker
 | looks             | 40  | automatic (quality.looks: DINOv2 + colour against every photo) or a passed-in 0-10 rating x 4   |
 | silhouette        | 15  | overlap at the fitted camera (texturing.camera.fit_camera), 0.70 -> 0 ... 0.95 -> 15            |
 | coverage          | 15  | 15 x the share of the surface the photo really shows (texel projection: observed, not mirrored) |
-| clean geometry    | 15  | 15 - 5 per failed check: ground layer, floating pieces, normals, separate wheels (vehicles)     |
+| clean geometry    | 15  | 15 - 5 per failed check: ground layer, floating pieces, normals, holes, faces crossing each other, separate wheels (vehicles) |
 | game-ready        | 15  | the validator's overall / 100 x 15                                                              |
 
 The "looks" part needs a vision model, which costs money, so it is passed in (``looks`` 0-10) rather than called from here. A
 score without it is reported out of 60 as well as scaled to 100, and is marked ``partial``: never compare a partial score with a
 full one.
+
+Critical defects cap the total at ``CRITICAL_CAP`` (below the per-object gate), whatever the other parts say (engineering spec section 8:
+"a model should not receive a high overall score if it contains a critical defect"). Critical here: the photo's background was never
+removed, the mesh doctor finds a critical defect (no geometry, invalid vertices), or more than ``CROSSING_CRITICAL`` of the faces cut
+through other faces (the surface is a pile of sheets, not one surface). On 20 Dec a box with the photo pasted on it scored 65.7; with
+the cap it scores at most 49.
 """
 
 from __future__ import annotations
@@ -28,6 +34,8 @@ from PIL import Image
 
 GATE_MEAN = 70.0
 GATE_MIN = 50.0
+CRITICAL_CAP = 49.0
+from aro_studio.geometry.doctor import CROSSING_CRITICAL, CROSSING_MAJOR  # noqa: E402  (same limits as the mesh doctor)
 
 
 @dataclass
@@ -85,14 +93,20 @@ def floating_pieces(mesh: trimesh.Trimesh, *, min_share: float = 0.005, gap: flo
     return count
 
 
-def geometry_checks(mesh: trimesh.Trimesh, category_group: str, report: dict[str, Any]) -> dict[str, bool | None]:
-    """True = passed, False = failed, None = could not be judged (not counted)."""
+def geometry_checks(
+    mesh: trimesh.Trimesh, category_group: str, report: dict[str, Any], diagnosis: Any = None
+) -> dict[str, bool | None]:
+    """True = passed, False = failed, None = could not be judged (not counted). ``diagnosis`` is a ``geometry.doctor.Diagnosis``."""
     from aro_studio.geometry.ground import find_ground_layer
 
+    summary = diagnosis.summary if diagnosis is not None else {}
+    checked = summary.get("intersections_checked") == "checked"
     checks: dict[str, bool | None] = {
         "no_ground_layer": not find_ground_layer([mesh]).found,
         "no_floating_pieces": floating_pieces(mesh) == 0,
         "consistent_normals": bool(mesh.is_winding_consistent),
+        "no_holes": None if not summary else (summary.get("holes") or 0) == 0,
+        "no_crossing_faces": None if not checked else (summary.get("crossing_share") or 0.0) <= CROSSING_MAJOR,
         "separate_wheels": None,
     }
     if category_group == "vehicles":
@@ -170,7 +184,11 @@ def score_object(
         detail["coverage_error"] = "the model has no UVs"
     detail["observed_share"] = round(observed, 4)
 
-    checks = geometry_checks(mesh, group, report)
+    from aro_studio.geometry.doctor import diagnose
+
+    diagnosis = diagnose(mesh, intersection_budget_s=20.0)
+    detail["mesh_doctor"] = diagnosis.to_dict()
+    checks = geometry_checks(mesh, group, report, diagnosis)
     detail["geometry_checks"] = checks
     failed = sum(1 for v in checks.values() if v is False)
     clean = max(0.0, 15.0 - 5.0 * failed)
@@ -211,6 +229,14 @@ def score_object(
     possible = sum(m for v, m in parts.values() if v is not None)
     total = 100.0 * got / possible if possible else 0.0
     detail["points_measured"] = f"{got:.1f} / {possible:.0f}"
+    critical = [d.id for d in diagnosis.defects if d.severity == "critical"]
+    if not cut_ok:
+        critical.append("background_not_removed")
+    if (diagnosis.summary.get("crossing_share") or 0.0) > CROSSING_CRITICAL:
+        critical.append("surface_crosses_itself")
+    if critical and total > CRITICAL_CAP:
+        detail["capped"] = {"from": round(total, 1), "to": CRITICAL_CAP, "because": critical}
+        total = CRITICAL_CAP
     return ObjectScore(
         name=name,
         category=category,

@@ -56,6 +56,9 @@ class AIPipelineOptions:
         True  # cut a ground disc/plate the engine added under the object (never for buildings, roads, bridges)
     )
     protect_thin_parts: bool = True  # smooth thin parts (mirrors, poles, legs) less, so they keep their shape
+    mesh_doctor: bool = (
+        True  # after decimation: inspect, repair, re-check (geometry.doctor); rebuilds a closed shell only when needed
+    )
 
 
 REAL_BASE_CATEGORIES = frozenset({"building", "road", "bridge"})  # their flat base is part of the object
@@ -284,6 +287,13 @@ def run_ai_pipeline(
                 {"op": "remove_non_manifold"},
                 {"op": "fill_holes", "params": {"max_hole_edges": 60}},
                 {"op": "fix_normals"},
+                # what the light fixes leave (open double sheets, faces crossing each other, loose bits): the doctor repairs it in at most
+                # 3 rounds and keeps a round only when it lowers the defect score and moves the surface less than 1.5% of the model's size
+                *(
+                    [{"op": "mesh_doctor", "params": {"max_rounds": 3, "target_faces": opts.target_triangles}}]
+                    if opts.mesh_doctor
+                    else []
+                ),
                 # smoothing and decimation shift the surface a little: restore the exact requested length, then re-ground so the
                 # wheels/base sit exactly on Y=0
                 {"op": "scale", "params": {"length_m": opts.length_m, "axis": "Z"}},
@@ -297,6 +307,18 @@ def run_ai_pipeline(
             ]
         },
     )
+    if ok and opts.mesh_doctor and steps:
+        doc = (((steps[-1].detail.get("report") or {}).get("step_details")) or {}).get("mesh_doctor") or {}
+        for part, rep in (doc.get("parts") or {}).items():
+            det = rep.get("details") or {}
+            b = (det.get("diagnosis_before") or {}).get("summary") or {}
+            a = (det.get("diagnosis_after") or {}).get("summary") or {}
+            if det.get("status") in ("improved", "clean") and det.get("rounds"):
+                needs_human.append(
+                    f"mesh doctor repaired '{part}' ({det['status']}): pieces {b.get('pieces')} -> {a.get('pieces')}, holes "
+                    f"{b.get('holes')} -> {a.get('holes')}, crossing face pairs {b.get('crossing_pairs')} -> {a.get('crossing_pairs')}"
+                )
+            needs_human.extend(f"mesh doctor, '{part}': {w}" for w in rep.get("warnings") or [])
     if ok and opts.target_triangles > 25_000:
         needs_human.append("target_triangles exceeds the 25,000-triangle UV unwrap limit; texture baking will fail")
     if ok:
