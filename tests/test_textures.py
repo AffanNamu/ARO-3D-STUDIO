@@ -125,6 +125,23 @@ def test_bake_takes_the_colour_of_the_side_the_surface_faces_on_thin_sheets():
     assert (np.abs(baked - [230, 190, 20]).max(1) < 10).mean() > 0.98, stats
 
 
+def test_bake_blends_between_source_vertices_instead_of_painting_cells():
+    """A smooth colour ramp carried by a coarse source mesh must bake as a ramp, not as flat Voronoi cells around each vertex."""
+    src = trimesh.creation.box((1.0, 0.001, 1.0)).subdivide().subdivide()
+    x = np.asarray(src.vertices)[:, 0] + 0.5
+    col = np.stack([x * 255, 255 - x * 255, np.full_like(x, 60), np.full_like(x, 255)], 1).astype(np.uint8)
+    src.visual = trimesh.visual.ColorVisuals(mesh=src, vertex_colors=col)
+    target = trimesh.creation.box((1.0, 0.001, 1.0))
+    keep = np.asarray(target.face_normals)[:, 1] > 0.9
+    target = trimesh.Trimesh(target.vertices, target.faces[keep], process=False)
+    uvm = unwrap_jointly({"t": target.subdivide().subdivide()})["t"]
+    png, _ = bake_color_texture([uvm], src, 512)
+    img = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+    _, cov = rasterize_uv_positions([uvm], 512)
+    # with one colour per nearest vertex the red channel would take only as many values as there are vertex columns (17)
+    assert len(np.unique(img[cov][:, 0])) > 60
+
+
 def test_bake_requires_uv_colours_and_valid_resolution():
     s = coloured_sphere(1)
     with pytest.raises(InvalidInputError, match="UV"):

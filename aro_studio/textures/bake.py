@@ -88,6 +88,9 @@ def dilate(image: np.ndarray, coverage: np.ndarray, padding: int) -> np.ndarray:
     return out
 
 
+BLEND_RADIUS = 2.0  # neighbours up to this many times the nearest agreeing one's distance are blended
+
+
 def bake_color_texture(
     targets: list[trimesh.Trimesh],
     source: trimesh.Trimesh,
@@ -95,7 +98,7 @@ def bake_color_texture(
     padding: int = 4,
     fallback_color: tuple[int, int, int] = (128, 128, 128),
 ) -> tuple[bytes, dict]:
-    """Project vertex colours from ``source`` onto the UV space of ``targets``: the nearest source vertex that faces the same way.
+    """Project vertex colours from ``source`` onto the UV space of ``targets``: a blend of the nearest source vertices that face the same way.
 
     The facing check matters for thin parts (a canopy, a seat back, a mudguard): there the nearest vertex is often on the other side
     of the sheet, whose colour (usually a dark inside) would otherwise blot the outside. Among the ``NEIGHBOURS`` nearest source
@@ -122,7 +125,18 @@ def bake_color_texture(
         agree = (np.asarray(source.vertex_normals)[idx] * nrm[cov][:, None, :]).sum(-1) > FACING_MIN_COS
         first = np.where(agree.any(1), agree.argmax(1), 0)  # neighbours come nearest first
         rows = np.arange(len(idx))
-        img[cov] = colors[idx[rows, first]]
+        # Blend the neighbours that face the same way, weighted by inverse distance, instead of copying the single nearest one:
+        # one colour per nearest vertex paints the surface in Voronoi cells (the "blotchy" hexagon pattern seen on the keke's back
+        # on Dec 20), and loses the detail that lies between the source vertices. Only neighbours about as close as the nearest
+        # agreeing one take part, so a colour from across an edge or a thin sheet does not bleed in.
+        use = agree.copy()
+        use[rows, first] = True
+        d0 = dist[rows, first][:, None]
+        use &= dist <= d0 * BLEND_RADIUS + 1e-9
+        w = np.where(use, 1.0 / np.maximum(dist, 1e-9) ** 2, 0.0)
+        w /= w.sum(1, keepdims=True)
+        blended = (colors[idx].astype(np.float64) * w[..., None]).sum(1)
+        img[cov] = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
         max_dist = float(dist[rows, first].max())
         facing_fixed = float((first > 0).mean())
     else:
