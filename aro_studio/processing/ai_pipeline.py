@@ -275,6 +275,12 @@ def run_ai_pipeline(
         advance(f"{name} complete")
         return True
 
+    # an engine that returns a TEXTURED mesh (TRELLIS.2): its UV seams split vertices, so the clean-up below would see every seam as a
+    # hole (and cap it), smoothing would tear the seams open, and rebuilding faces drops the texture. So the clean-up works on geometry
+    # welded across seams, and the colour is baked from a copy of the raw mesh moved into the same frame, texture intact.
+    raw_textured = _has_colours(assets, raw_version_id) and any(
+        getattr(m.visual, "kind", None) == "texture" for m in raw_scene.meshes.values()
+    )
     prep_steps: list[dict[str, Any]] = [{"op": "orient", "params": {"up": up, "forward": fwd}}]
     if opts.auto_align_yaw and not opts.forward:
         prep_steps.append({"op": "align_yaw"})
@@ -288,7 +294,7 @@ def run_ai_pipeline(
     prep_steps += [
         {"op": "set_pivot", "params": {"mode": "ground_center"}},
         {"op": "remove_invalid"},
-        {"op": "merge_vertices"},
+        {"op": "merge_vertices", "params": {"positions_only": raw_textured}},
         {"op": "remove_degenerate"},
         {"op": "remove_duplicate_faces"},
         {"op": "remove_small_components", "params": {"min_face_ratio": 0.01}},
@@ -303,7 +309,36 @@ def run_ai_pipeline(
                 "params": {"iterations": int(opts.smooth_iterations), "protect_thin": opts.protect_thin_parts},
             }
         ]
+    frame_ops = {"orient", "align_yaw", "remove_ground", "scale", "fit_dimensions", "set_pivot"}
     ok = run("geometry: orient + scale + pivot + cleanup + fill holes + smooth", "geometry", {"steps": prep_steps})
+    colour_source: str | None = None
+    if ok and raw_textured:
+        # the same frame steps (deterministic on the same input), nothing else: the engine's texture stays exactly as it was
+        t_cs = time.perf_counter()
+        try:
+            colour_source = processing.run(
+                "geometry", raw_version_id, {"steps": [s_ for s_ in prep_steps if s_["op"] in frame_ops]}
+            )["version_id"]
+            steps.append(
+                StepRecord(
+                    "textures: keep the engine's texture in the model's frame (colour source for the bake)",
+                    "PASS",
+                    time.perf_counter() - t_cs,
+                    colour_source,
+                    {},
+                )
+            )
+        except StudioError as e:
+            steps.append(
+                StepRecord(
+                    "textures: keep the engine's texture in the model's frame (colour source for the bake)",
+                    "FAIL",
+                    time.perf_counter() - t_cs,
+                    None,
+                    {"error": e.to_dict()},
+                )
+            )
+            colour_source = None
     if steps:
         details = ((steps[-1].detail.get("report") or {}).get("step_details")) or {}
         yaw = details.get("align_yaw")
@@ -333,7 +368,7 @@ def run_ai_pipeline(
     photo_projection: dict[
         str, Any
     ] = {}  # set when colour came from the reference: the bake then projects it texel by texel too
-    if ok and opts.reference is not None and not _has_colours(assets, cur):
+    if ok and opts.reference is not None and not raw_textured and not _has_colours(assets, cur):
         symmetric = (group == "vehicles") if opts.symmetric_projection is None else opts.symmetric_projection
         projected = run(
             "textures: project the reference image onto the geometry",
@@ -417,7 +452,7 @@ def run_ai_pipeline(
             {
                 "action": "bake",
                 "resolution": opts.texture_resolution,
-                "source_version_id": cleaned,
+                "source_version_id": colour_source or cleaned,
                 "max_faces": 25_000,
                 "bake_normals": opts.bake_normals,
                 **photo_projection,
