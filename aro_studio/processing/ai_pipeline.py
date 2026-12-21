@@ -59,6 +59,8 @@ class AIPipelineOptions:
     explicit_settings: frozenset[str] = (
         frozenset()
     )  # settings the person chose: the category profile never changes these
+    self_correct: bool = True  # after validation: score on the spec's 8 dimensions, repair weak ones, keep the best (quality.self_correct)
+    self_correct_rounds: int = 4  # at most this many repairs, one per round
     category_profile: bool = (
         True  # fill settings still at their defaults from the category's profile (categories.profiles)
     )
@@ -206,7 +208,9 @@ def run_ai_pipeline(
         )
     steps: list[StepRecord] = []
     cur = raw_version_id
-    total_steps = 6 + int(opts.lod) + (2 if opts.vehicle_spec is not None or group == "vehicles" else 0)
+    total_steps = (
+        6 + int(opts.lod) + int(opts.self_correct) + (2 if opts.vehicle_spec is not None or group == "vehicles" else 0)
+    )
     completed_steps = 0
 
     def announce(message: str) -> None:
@@ -457,25 +461,24 @@ def run_ai_pipeline(
     if opts.lod:
         ok = ok and run("LOD generation", "lod", {})
     validation = None
+    val_config = None
     if ok:
         announce("Validation")
         t = time.perf_counter()
         try:
             from aro_studio.validation.engine import ValidationConfig
 
-            validation = processing.validation.validate_version(
-                cur,
-                ValidationConfig(
-                    check_intersections=opts.validation_intersections,
-                    size_confirmed=opts.length_supplied,
-                    **({"tri_budget_lod0": opts.tri_budget} if opts.tri_budget else {}),
-                    **{
-                        k: profile_applied[k]
-                        for k in ("min_texel_density_px_m", "target_texel_density_px_m")
-                        if k in profile_applied
-                    },
-                ),
+            val_config = ValidationConfig(
+                check_intersections=opts.validation_intersections,
+                size_confirmed=opts.length_supplied,
+                **({"tri_budget_lod0": opts.tri_budget} if opts.tri_budget else {}),
+                **{
+                    k: profile_applied[k]
+                    for k in ("min_texel_density_px_m", "target_texel_density_px_m")
+                    if k in profile_applied
+                },
             )
+            validation = processing.validation.validate_version(cur, val_config)
             steps.append(
                 StepRecord(
                     "validation",
@@ -496,6 +499,57 @@ def run_ai_pipeline(
             )
             ok = False
         advance("Validation complete" if ok else "Validation failed")
+    self_correction = None
+    if ok and opts.self_correct and validation is not None:
+        announce("Self-correction")
+        t = time.perf_counter()
+        try:
+            from aro_studio.quality.self_correct import run_self_correction
+
+            self_correction = run_self_correction(
+                processing,
+                cur,
+                str(raw_scene.manifest.category),
+                config=val_config,
+                max_rounds=opts.self_correct_rounds,
+                target_triangles=opts.target_triangles,
+                allow_rebuild=bool(profile_applied.get("allow_rebuild", True)),
+                max_shape_change=float(profile_applied.get("max_shape_change", 0.015)),
+            )
+            if self_correction["changed"]:
+                cur = self_correction["best_version_id"]
+                validation = self_correction["validation"]
+            before, after = self_correction["before"]["total"], self_correction["after"]["total"]
+            steps.append(
+                StepRecord(
+                    "self-correction: score on the spec's 8 dimensions, repair weak ones, keep the best",
+                    "PASS",
+                    time.perf_counter() - t,
+                    cur,
+                    {k: v for k, v in self_correction.items() if k != "validation"},
+                )
+            )
+            tried = ", ".join(
+                f"{r['repair']} ({'kept' if r.get('kept') else 'discarded'})" for r in self_correction["rounds"]
+            )
+            needs_human.append(
+                f"quality score (spec, 8 dimensions): {before} -> {after}"
+                + (f"; repairs tried: {tried}" if tried else "; nothing to repair automatically")
+                + (f"; fixed: {', '.join(self_correction['fixed'])}" if self_correction["fixed"] else "")
+            )
+            needs_human.extend(f"needs you: {line}" for line in self_correction["needs_human"])
+        except Exception as e:  # noqa: BLE001  (the loop is an improvement step: the validated version stands if it fails)
+            steps.append(
+                StepRecord(
+                    "self-correction: score on the spec's 8 dimensions, repair weak ones, keep the best",
+                    "SKIPPED",
+                    time.perf_counter() - t,
+                    cur,
+                    {"error": f"{type(e).__name__}: {e}"},
+                )
+            )
+            needs_human.append(f"self-correction did not run ({type(e).__name__}): the validated version was kept")
+        advance("Self-correction complete")
     final_version = None
     if ok:
         ok = run("finalize", "finalize", {"note": "AI mesh preparation pipeline"})
@@ -511,6 +565,11 @@ def run_ai_pipeline(
         "final_extents_m": [round(float(x), 4) for x in assets.load_scene(cur).combined().extents] if ok else None,
         "photo_camera": _photo_camera(steps),
         "category_profile": profile_applied,
+        "quality_score": (self_correction or {}).get("after"),
+        "self_correction": None
+        if self_correction is None
+        else {k: v for k, v in self_correction.items() if k not in ("validation", "before", "after")}
+        | {"score_before": self_correction["before"]["total"], "score_after": self_correction["after"]["total"]},
         "steps": [s.__dict__ for s in steps],
         "options": {k: v for k, v in opts.__dict__.items() if k != "vehicle_spec"},
     }
