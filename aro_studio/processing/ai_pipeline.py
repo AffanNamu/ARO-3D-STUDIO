@@ -720,6 +720,13 @@ def _keep_textured_model(
             (float((p.get("details") or {}).get("deviation_p99_share", 0.0)) for p in parts.values()), default=0.0
         )
         after = sum(int(p.get("faces_after", 0)) for p in parts.values())
+        left = {
+            k: sum(
+                int((((p.get("details") or {}).get("tidy") or {}).get("defects_after") or {}).get(k, 0))
+                for p in parts.values()
+            )
+            for k in ("non_manifold_edges", "collapsed", "open_edges")
+        }
         if dev > opts.max_simplify_deviation:
             rec.status = "SKIPPED"
             rec.detail["reverted"] = (
@@ -735,6 +742,12 @@ def _keep_textured_model(
                 f"engine's mesh cut from {tris:,} to {after:,} triangles keeping its UVs (surface moved at most {dev:.2%} of its size "
                 "for 99% of points); its texture maps are untouched"
             )
+            if any(left.values()):
+                needs_human.append(
+                    f"after the cut (positions welded across UV seams): {left['non_manifold_edges']} edges shared by 3+ triangles, "
+                    f"{left['collapsed']} collapsed triangles, {left['open_edges']} open edges, where thin double walls were merged; "
+                    "invisible in a render, but a mesh checker reports them"
+                )
     else:
         needs_human.append(
             "cutting the engine's mesh failed (see the step detail): the full mesh was kept, so it looks as made"

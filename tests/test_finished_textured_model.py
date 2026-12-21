@@ -78,6 +78,25 @@ def test_simplify_keeps_every_uv_and_the_shape():
     kept = {(tuple(np.round(p, 6)), tuple(np.round(t, 6))) for p, t in zip(low.vertices, low.visual.uv, strict=True)}
     assert kept <= src
     assert rep.details["deviation_p99_share"] < 0.01
+    assert rep.details["tidy"]["defects_after"]["collapsed"] == 0
+
+
+def test_tidy_drops_collapsed_and_folded_triangles_and_keeps_uvs():
+    m = finished_model(2)
+    v, f = np.asarray(m.vertices), np.asarray(m.faces)
+    a, b, c = f[0]
+    # a folded pair (same three corners, opposite winding) and a collapsed triangle (two corners at one position, other UV copy)
+    v2 = np.r_[v, v[[a]]]
+    uv2 = np.r_[np.asarray(m.visual.uv), [[0.9, 0.9]]]
+    f2 = np.r_[f, [[a, c, b], [a, len(v), b]]]
+    bad = trimesh.Trimesh(v2, f2, process=False)
+    bad.visual = trimesh.visual.TextureVisuals(uv=uv2)
+    before = simplify_uv.surface_defects(bad)
+    assert before["collapsed"] == 1 and before["duplicate_triangles"] == 1 and before["non_manifold_edges"] > 0
+    out, rep = simplify_uv.tidy_after_cut(bad)
+    after = rep["defects_after"]
+    assert after == {"collapsed": 0, "non_manifold_edges": 0, "open_edges": 0, "duplicate_triangles": 0}, after
+    assert len(out.visual.uv) == len(out.vertices)
 
 
 @pytest.fixture
