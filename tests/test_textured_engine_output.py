@@ -68,7 +68,9 @@ def test_textured_engine_output_keeps_its_shape_and_colour_through_the_pipeline(
         studio.processing,
         studio.assets,
         raw["version_id"],
-        AIPipelineOptions(up="+Y", forward="+Z", length_m=4.0, length_supplied=True, smooth_iterations=4),
+        AIPipelineOptions(
+            up="+Y", forward="+Z", length_m=4.0, length_supplied=True, smooth_iterations=4, keep_engine_texture=False
+        ),  # the clean-up + re-bake route (a finished model takes the keep route: tests/test_finished_textured_model.py)
     )
     assert rep["ok"], [s for s in rep["steps"] if s["status"] != "PASS"]
     names = [s["step"] for s in rep["steps"]]

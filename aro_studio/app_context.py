@@ -199,6 +199,7 @@ def _auto_process_handler(
             target_triangles=int(ctx.params.get("target_triangles", 24_000)),
             texture_resolution=int(ctx.params.get("texture_resolution", 1024)),
             lod=bool(ctx.params.get("lod", True)),
+            keep_engine_texture=bool(ctx.params.get("keep_engine_texture", True)),
             explicit_settings=frozenset(k for k in ("target_triangles", "texture_resolution") if k in ctx.params),
             tri_budget=settings.tri_budget_lod0,
             reference=_reference_cutout(assets, sources, raw_version_id, provenance),

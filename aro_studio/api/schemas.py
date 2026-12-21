@@ -87,6 +87,8 @@ class AutoProcessBody(BaseModel):
     target_triangles: int = Field(24_000, ge=100, le=25_000)
     texture_resolution: Literal[512, 1024, 2048] = 1024
     lod: bool = True
+    # a finished textured model (Tripo, Meshy, Rodin...): keep its own mesh and maps, only cut triangles (False: clean up and re-bake)
+    keep_engine_texture: bool = True
     priority: int = Field(5, ge=1, le=9)
 
     @model_validator(mode="after")

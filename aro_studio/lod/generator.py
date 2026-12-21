@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from aro_studio.core.errors import InvalidInputError
 from aro_studio.core.tm import as_mesh
 from aro_studio.geometry import ops
+from aro_studio.geometry.simplify_uv import available as simplify_available
+from aro_studio.geometry.simplify_uv import has_uv, simplify_keep_uv
 from aro_studio.scene.model import LodDef, PartDef
 from aro_studio.scene.store import Scene
 
@@ -110,7 +112,10 @@ def generate_lods(scene: Scene, config: LodConfig | None = None, *, is_vehicle: 
                 continue
             m = scene.meshes[p.name]
             target = max(lv.min_faces_per_part, int(len(m.faces) * lv.ratio))
-            if len(m.faces) > target:
+            if len(m.faces) > target and has_uv(m) and simplify_available():
+                # a textured part (an engine's finished model): cut it keeping the UVs, so every LOD shows the same texture maps
+                dm, _ = simplify_keep_uv(m, target_faces=target)
+            elif len(m.faces) > target:
                 # a staged ladder pinches the surface less than one big step; what is still pinched is repaired (judged on the
                 # position-welded topology, so UV seams and texture coordinates are untouched)
                 dm, rep = ops.decimate(m, target_faces=target, stages=4)

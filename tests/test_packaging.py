@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OPTIONAL = {
     "torch",
     "tsr",
+    "meshoptimizer",  # optional: UV-preserving simplification of finished textured models (the Studio keeps the full mesh without it)
     "rembg",
     "omegaconf",
     "einops",

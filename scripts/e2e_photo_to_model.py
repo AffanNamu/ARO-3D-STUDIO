@@ -166,6 +166,20 @@ def main() -> int:
         }
         auto = job.get("result") or {}
         summary["preparation_steps"] = res.get("preparation_steps")
+        from aro_studio.quality.spec_score import spec_score
+
+        if res.get("validation"):
+            sc = spec_score(res["validation"], str(scene.manifest.category)).to_dict()
+            summary["spec_score"] = {k: sc.get(k) for k in ("total", "uncapped", "capped", "critical", "dimensions")}
+        summary["model"] = {
+            "lod0_triangles": scene.triangle_count,
+            "lods": {
+                lod.level: sum(len(m.faces) for m in scene.lod_meshes.get(lod.level, {}).values())
+                for lod in scene.manifest.lods
+            },
+            "textures": [{"channel": t.channel, "px": t.width} for t in scene.manifest.textures],
+            "glb_bytes": len(glb),
+        }
         (a.out / "e2e-summary.json").write_text(json.dumps(summary, indent=2, default=str))
         quality = next((n for n in res["needs_human"] if n.startswith("quality score")), "")
         print(quality, flush=True)

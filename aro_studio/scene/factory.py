@@ -32,13 +32,19 @@ def scene_from_mesh(
         and uv is not None
         and len(uv) == len(mesh.vertices)
     ):
-        from aro_studio.assets.importer import _keep_texture
+        from aro_studio.assets.importer import _keep_pbr_maps, _keep_texture
 
         store: dict = {}
         tex = _keep_texture(image, store, texture_data)
         if tex is not None:
             textures.append(tex)
             mat.textures["base_color"] = tex.name
+            # a finished engine model (Tripo, Meshy, Rodin...) also carries its normal and metallic-roughness maps: keep them too
+            for ch, t in _keep_pbr_maps(getattr(vis, "material", None), store, texture_data).items():
+                textures.append(t)
+                mat.textures[ch] = t.name
+            if mat.textures.keys() & {"roughness", "metallic"}:
+                mat.roughness, mat.metallic = 1.0, 1.0  # the maps carry the values (glTF multiplies factor by map)
             mesh = trimesh.Trimesh(np.asarray(mesh.vertices), np.asarray(mesh.faces), process=False)
             mesh.visual = trimesh.visual.TextureVisuals(uv=np.asarray(uv, dtype=np.float64))
     man = SceneManifest(

@@ -68,6 +68,12 @@ class AIPipelineOptions:
     mesh_doctor: bool = (
         True  # after decimation: inspect, repair, re-check (geometry.doctor); rebuilds a closed shell only when needed
     )
+    keep_engine_texture: bool = (
+        True  # a FINISHED textured model (Tripo, Meshy, Rodin...): keep its mesh and maps, only cut triangles
+    )
+    max_simplify_deviation: float = (
+        0.01  # the cut may move the surface at most this share of the diagonal (99th percentile), else it is skipped
+    )
 
 
 REAL_BASE_CATEGORIES = frozenset({"building", "road", "bridge"})  # their flat base is part of the object
@@ -281,11 +287,15 @@ def run_ai_pipeline(
     raw_textured = _has_colours(assets, raw_version_id) and any(
         getattr(m.visual, "kind", None) == "texture" for m in raw_scene.meshes.values()
     )
+    # a finished textured model from a strong engine is better than anything the clean-up and re-bake below can make of it (seen on
+    # Tripo and TRELLIS.2 output, aro-renders 2026-12-19c and 2026-12-21): move it into the game frame, cut its triangles keeping the
+    # UVs so its own maps stay valid, and skip smoothing, hole filling, the mesh doctor, projection and the re-bake
+    keep_route = raw_textured and opts.keep_engine_texture
     prep_steps: list[dict[str, Any]] = [{"op": "orient", "params": {"up": up, "forward": fwd}}]
     if opts.auto_align_yaw and not opts.forward:
         prep_steps.append({"op": "align_yaw"})
     category = str(raw_scene.manifest.category)
-    if opts.remove_ground and category not in REAL_BASE_CATEGORIES:
+    if opts.remove_ground and category not in REAL_BASE_CATEGORIES and not keep_route:
         # before the scale: a ground disc wider than the object would otherwise set its length
         prep_steps.append({"op": "remove_ground"})
     prep_steps.append({"op": "scale", "params": {"length_m": opts.length_m, "axis": "Z"}})
@@ -310,9 +320,17 @@ def run_ai_pipeline(
             }
         ]
     frame_ops = {"orient", "align_yaw", "remove_ground", "scale", "fit_dimensions", "set_pivot"}
-    ok = run("geometry: orient + scale + pivot + cleanup + fill holes + smooth", "geometry", {"steps": prep_steps})
     colour_source: str | None = None
-    if ok and raw_textured:
+    if keep_route:
+        ok = run(
+            "geometry: orient + scale + pivot (a finished textured model: no clean-up, its mesh and maps stay as made)",
+            "geometry",
+            {"steps": [s_ for s_ in prep_steps if s_["op"] in frame_ops]},
+        )
+    else:
+        ok = run("geometry: orient + scale + pivot + cleanup + fill holes + smooth", "geometry", {"steps": prep_steps})
+    geo_record = steps[-1] if steps else None
+    if ok and raw_textured and not keep_route:
         # the same frame steps (deterministic on the same input), nothing else: the engine's texture stays exactly as it was
         t_cs = time.perf_counter()
         try:
@@ -339,8 +357,8 @@ def run_ai_pipeline(
                 )
             )
             colour_source = None
-    if steps:
-        details = ((steps[-1].detail.get("report") or {}).get("step_details")) or {}
+    if geo_record is not None:
+        details = ((geo_record.detail.get("report") or {}).get("step_details")) or {}
         yaw = details.get("align_yaw")
         if yaw is not None:
             needs_human.append(
@@ -365,129 +383,138 @@ def run_ai_pipeline(
                 "width and height relative to the length are the model's estimate from ONE view and are often wrong (often too stubby): "
                 "supply the real width/height to correct the proportions"
             )
-    photo_projection: dict[
-        str, Any
-    ] = {}  # set when colour came from the reference: the bake then projects it texel by texel too
-    if ok and opts.reference is not None and not raw_textured and not _has_colours(assets, cur):
-        symmetric = (group == "vehicles") if opts.symmetric_projection is None else opts.symmetric_projection
-        projected = run(
-            "textures: project the reference image onto the geometry",
-            "textures",
-            {"action": "project_reference", "reference": opts.reference, "symmetric": symmetric},
-        )
-        if projected:
-            photo_projection = {"reference": opts.reference, "symmetric": symmetric}
-            rep_p = (steps[-1].detail.get("report") or {}).get("projected") or [{}]
-            needs_human.append(
-                "the engine returned geometry only: colour was PROJECTED from the reference photo "
-                f"(seen {rep_p[0].get('seen_fraction', 0):.0%}, mirrored {rep_p[0].get('mirrored_fraction', 0):.0%}, "
-                f"filled {rep_p[0].get('filled_fraction', 0):.0%}). Everything not seen is inferred; check the far side and the roof"
+    if keep_route:
+        cleaned = cur
+        if ok:
+            cur = _keep_textured_model(assets, opts, cur, run, steps, needs_human)
+    else:
+        photo_projection: dict[
+            str, Any
+        ] = {}  # set when colour came from the reference: the bake then projects it texel by texel too
+        if ok and opts.reference is not None and not raw_textured and not _has_colours(assets, cur):
+            symmetric = (group == "vehicles") if opts.symmetric_projection is None else opts.symmetric_projection
+            projected = run(
+                "textures: project the reference image onto the geometry",
+                "textures",
+                {"action": "project_reference", "reference": opts.reference, "symmetric": symmetric},
             )
-        else:
-            needs_human.append("projecting the reference colours failed (see the step detail): the mesh has no colour")
-    elif ok and opts.reference is not None and opts.photo_overlay:
-        # the engine's own colours stay wherever the photo did not see the surface squarely; the bake projects the photo over the rest
-        # (texel_projection blends it with the engine's texture by how squarely each texel was seen). Mirroring would copy the seen
-        # side's lettering onto the other side, so it is off here.
-        photo_projection = {"reference": opts.reference, "symmetric": False}
-    cleaned = cur
-    ok = ok and run(
-        "geometry: decimate for texturing",
-        "geometry",
-        {
-            "steps": [
-                {"op": "decimate", "params": {"target_faces": opts.target_triangles, "stages": 5}},
-                # quadric decimation can pinch a closed surface (edges shared by 3+ triangles): repair, close the specks, re-orient
-                {"op": "remove_non_manifold"},
-                {"op": "fill_holes", "params": {"max_hole_edges": 60}},
-                {"op": "fix_normals"},
-                # what the light fixes leave (open double sheets, faces crossing each other, loose bits): the doctor repairs it in at most
-                # 3 rounds and keeps a round only when it lowers the defect score and moves the surface less than 1.5% of the model's size
-                *(
-                    [
-                        {
-                            "op": "mesh_doctor",
-                            "params": {
-                                "max_rounds": 3,
-                                "target_faces": opts.target_triangles,
-                                "allow_rebuild": profile_applied.get("allow_rebuild", True),
-                                "max_shape_change": profile_applied.get("max_shape_change", 0.015),
-                            },
-                        }
-                    ]
-                    if opts.mesh_doctor
-                    else []
-                ),
-                # smoothing and decimation shift the surface a little: restore the exact requested length, then re-ground so the
-                # wheels/base sit exactly on Y=0
-                {"op": "scale", "params": {"length_m": opts.length_m, "axis": "Z"}},
-                # that uniform rescale moves a supplied width/height off its value again: re-fit them so all three are what the user gave
-                *(
-                    [{"op": "fit_dimensions", "params": {"width_m": opts.width_m, "height_m": opts.height_m}}]
-                    if opts.width_m is not None or opts.height_m is not None
-                    else []
-                ),
-                {"op": "set_pivot", "params": {"mode": "ground_center"}},
-            ]
-        },
-    )
-    if ok and opts.mesh_doctor and steps:
-        doc = (((steps[-1].detail.get("report") or {}).get("step_details")) or {}).get("mesh_doctor") or {}
-        for part, rep in (doc.get("parts") or {}).items():
-            det = rep.get("details") or {}
-            b = (det.get("diagnosis_before") or {}).get("summary") or {}
-            a = (det.get("diagnosis_after") or {}).get("summary") or {}
-            if det.get("status") in ("improved", "clean") and det.get("rounds"):
+            if projected:
+                photo_projection = {"reference": opts.reference, "symmetric": symmetric}
+                rep_p = (steps[-1].detail.get("report") or {}).get("projected") or [{}]
                 needs_human.append(
-                    f"mesh doctor repaired '{part}' ({det['status']}): pieces {b.get('pieces')} -> {a.get('pieces')}, holes "
-                    f"{b.get('holes')} -> {a.get('holes')}, crossing face pairs {b.get('crossing_pairs')} -> {a.get('crossing_pairs')}"
-                )
-            needs_human.extend(f"mesh doctor, '{part}': {w}" for w in rep.get("warnings") or [])
-    if ok and opts.target_triangles > 25_000:
-        needs_human.append("target_triangles exceeds the 25,000-triangle UV unwrap limit; texture baking will fail")
-    if ok:
-        textured = run(
-            "textures: unwrap + bake colour from the cleaned full-resolution mesh (which carries the raw vertex colours)",
-            "textures",
-            {
-                "action": "bake",
-                "resolution": opts.texture_resolution,
-                "source_version_id": colour_source or cleaned,
-                "max_faces": 25_000,
-                "bake_normals": opts.bake_normals,
-                **photo_projection,
-            },
-        )
-        ok = textured
-        baked = (steps[-1].detail.get("report") or {}) if textured else {}
-        for tp in (g.get("texel_projection") for g in baked.get("groups", [])):
-            if not tp:
-                continue
-            if tp.get("failed"):
-                needs_human.append(
-                    f"projecting the photo texel by texel failed ({tp['failed']}): the vertex-colour bake was kept"
+                    "the engine returned geometry only: colour was PROJECTED from the reference photo "
+                    f"(seen {rep_p[0].get('seen_fraction', 0):.0%}, mirrored {rep_p[0].get('mirrored_fraction', 0):.0%}, "
+                    f"filled {rep_p[0].get('filled_fraction', 0):.0%}). Everything not seen is inferred; check the far side and the roof"
                 )
             else:
                 needs_human.append(
-                    f"photo projected texel by texel: {tp['observed_share']:.0%} of the surface seen in the photo, "
-                    f"{tp['mirrored_share']:.0%} mirrored from it, {tp['filled_share']:.0%} kept from the vertex-colour bake"
+                    "projecting the reference colours failed (see the step detail): the mesh has no colour"
                 )
-        if textured and not baked.get("groups"):
-            # the step "succeeded" but baked nothing (e.g. the mesh had lost its colours): never present that as a texture
-            reasons = (
-                "; ".join(str(x.get("reason")) for x in baked.get("skipped", [])) or "no texture group was produced"
+        elif ok and opts.reference is not None and opts.photo_overlay:
+            # the engine's own colours stay wherever the photo did not see the surface squarely; the bake projects the photo over the rest
+            # (texel_projection blends it with the engine's texture by how squarely each texel was seen). Mirroring would copy the seen
+            # side's lettering onto the other side, so it is off here.
+            photo_projection = {"reference": opts.reference, "symmetric": False}
+        cleaned = cur
+        ok = ok and run(
+            "geometry: decimate for texturing",
+            "geometry",
+            {
+                "steps": [
+                    {"op": "decimate", "params": {"target_faces": opts.target_triangles, "stages": 5}},
+                    # quadric decimation can pinch a closed surface (edges shared by 3+ triangles): repair, close the specks, re-orient
+                    {"op": "remove_non_manifold"},
+                    {"op": "fill_holes", "params": {"max_hole_edges": 60}},
+                    {"op": "fix_normals"},
+                    # what the light fixes leave (open double sheets, faces crossing each other, loose bits): the doctor repairs it in at most
+                    # 3 rounds and keeps a round only when it lowers the defect score and moves the surface less than 1.5% of the model's size
+                    *(
+                        [
+                            {
+                                "op": "mesh_doctor",
+                                "params": {
+                                    "max_rounds": 3,
+                                    "target_faces": opts.target_triangles,
+                                    "allow_rebuild": profile_applied.get("allow_rebuild", True),
+                                    "max_shape_change": profile_applied.get("max_shape_change", 0.015),
+                                },
+                            }
+                        ]
+                        if opts.mesh_doctor
+                        else []
+                    ),
+                    # smoothing and decimation shift the surface a little: restore the exact requested length, then re-ground so the
+                    # wheels/base sit exactly on Y=0
+                    {"op": "scale", "params": {"length_m": opts.length_m, "axis": "Z"}},
+                    # that uniform rescale moves a supplied width/height off its value again: re-fit them so all three are what the user gave
+                    *(
+                        [{"op": "fit_dimensions", "params": {"width_m": opts.width_m, "height_m": opts.height_m}}]
+                        if opts.width_m is not None or opts.height_m is not None
+                        else []
+                    ),
+                    {"op": "set_pivot", "params": {"mode": "ground_center"}},
+                ]
+            },
+        )
+        if ok and opts.mesh_doctor and steps:
+            doc = (((steps[-1].detail.get("report") or {}).get("step_details")) or {}).get("mesh_doctor") or {}
+            for part, rep in (doc.get("parts") or {}).items():
+                det = rep.get("details") or {}
+                b = (det.get("diagnosis_before") or {}).get("summary") or {}
+                a = (det.get("diagnosis_after") or {}).get("summary") or {}
+                if det.get("status") in ("improved", "clean") and det.get("rounds"):
+                    needs_human.append(
+                        f"mesh doctor repaired '{part}' ({det['status']}): pieces {b.get('pieces')} -> {a.get('pieces')}, holes "
+                        f"{b.get('holes')} -> {a.get('holes')}, crossing face pairs {b.get('crossing_pairs')} -> {a.get('crossing_pairs')}"
+                    )
+                needs_human.extend(f"mesh doctor, '{part}': {w}" for w in rep.get("warnings") or [])
+        if ok and opts.target_triangles > 25_000:
+            needs_human.append("target_triangles exceeds the 25,000-triangle UV unwrap limit; texture baking will fail")
+        if ok:
+            textured = run(
+                "textures: unwrap + bake colour from the cleaned full-resolution mesh (which carries the raw vertex colours)",
+                "textures",
+                {
+                    "action": "bake",
+                    "resolution": opts.texture_resolution,
+                    "source_version_id": colour_source or cleaned,
+                    "max_faces": 25_000,
+                    "bake_normals": opts.bake_normals,
+                    **photo_projection,
+                },
             )
-            steps[-1].status = "SKIPPED"
-            needs_human.append(f"texture baking produced NO texture ({reasons}): the prepared mesh has no baked colour")
-        if not textured and opts.target_triangles <= 25_000:
-            ok = True
-            # Texturing is optional: keep going with untextured geometry rather than discarding a usable mesh.
-            # (A target above the unwrap limit is a configuration error and still stops the run.)
-            steps[-1].status = "SKIPPED"
-            needs_human.append(
-                "texture baking failed (see the step detail): the prepared mesh has NO baked colour texture. "
-                "Geometry, collision, LODs and validation continued without it"
-            )
+            ok = textured
+            baked = (steps[-1].detail.get("report") or {}) if textured else {}
+            for tp in (g.get("texel_projection") for g in baked.get("groups", [])):
+                if not tp:
+                    continue
+                if tp.get("failed"):
+                    needs_human.append(
+                        f"projecting the photo texel by texel failed ({tp['failed']}): the vertex-colour bake was kept"
+                    )
+                else:
+                    needs_human.append(
+                        f"photo projected texel by texel: {tp['observed_share']:.0%} of the surface seen in the photo, "
+                        f"{tp['mirrored_share']:.0%} mirrored from it, {tp['filled_share']:.0%} kept from the vertex-colour bake"
+                    )
+            if textured and not baked.get("groups"):
+                # the step "succeeded" but baked nothing (e.g. the mesh had lost its colours): never present that as a texture
+                reasons = (
+                    "; ".join(str(x.get("reason")) for x in baked.get("skipped", [])) or "no texture group was produced"
+                )
+                steps[-1].status = "SKIPPED"
+                needs_human.append(
+                    f"texture baking produced NO texture ({reasons}): the prepared mesh has no baked colour"
+                )
+            if not textured and opts.target_triangles <= 25_000:
+                ok = True
+                # Texturing is optional: keep going with untextured geometry rather than discarding a usable mesh.
+                # (A target above the unwrap limit is a configuration error and still stops the run.)
+                steps[-1].status = "SKIPPED"
+                needs_human.append(
+                    "texture baking failed (see the step detail): the prepared mesh has NO baked colour texture. "
+                    "Geometry, collision, LODs and validation continued without it"
+                )
     if opts.vehicle_spec is not None:
         ok = ok and run(
             "vehicle: artist-supplied specification",
@@ -584,7 +611,11 @@ def run_ai_pipeline(
                 skip=frozenset(
                     name
                     for name, cond in (
-                        ("geometry_repair", opts.mesh_doctor),
+                        ("geometry_repair", opts.mesh_doctor or keep_route),
+                        # a finished textured model keeps its own maps and UVs: no re-bake, no resize, no UV-blind decimation
+                        ("rebake_textures", keep_route),
+                        ("raise_texture_resolution", keep_route),
+                        ("decimate_to_budget", keep_route),
                         ("raise_texture_resolution", "texture_resolution" in opts.explicit_settings),
                         ("decimate_to_budget", "target_triangles" in opts.explicit_settings),
                     )
@@ -651,3 +682,77 @@ def run_ai_pipeline(
         "steps": [s.__dict__ for s in steps],
         "options": {k: v for k, v in opts.__dict__.items() if k != "vehicle_spec"},
     }
+
+
+def _keep_textured_model(
+    assets,
+    opts: AIPipelineOptions,
+    cur: str,
+    run: Callable[[str, str, dict[str, Any]], bool],
+    steps: list[StepRecord],
+    needs_human: list[str],
+) -> str:
+    """The middle of the route for a finished textured model: cut triangles to the budget keeping the UVs (so the engine's own maps
+    stay valid), refuse a cut that moved the surface too far, and keep the maps as made. Returns the version to continue from."""
+    from aro_studio.geometry.simplify_uv import available
+
+    start = cur
+    scene = assets.load_scene(start)
+    tris = scene.triangle_count
+    if tris <= opts.target_triangles:
+        needs_human.append(
+            f"the engine's model is already within the triangle budget ({tris:,} <= {opts.target_triangles:,}): kept as made"
+        )
+    elif not available():
+        needs_human.append(
+            f"UV-preserving simplification is not installed (Python package 'meshoptimizer'): the engine's full mesh was kept "
+            f"({tris:,} triangles, over the {opts.target_triangles:,} budget) rather than cut by a method that would break its texture"
+        )
+    elif run(
+        "geometry: cut triangles keeping the UVs, so the engine's own maps stay valid",
+        "geometry",
+        {"steps": [{"op": "simplify_keep_uv", "params": {"target_faces": opts.target_triangles}}]},
+    ):
+        rec = steps[-1]
+        details = ((rec.detail.get("report") or {}).get("step_details")) or {}
+        parts = (details.get("simplify_keep_uv") or {}).get("parts") or {}
+        dev = max(
+            (float((p.get("details") or {}).get("deviation_p99_share", 0.0)) for p in parts.values()), default=0.0
+        )
+        after = sum(int(p.get("faces_after", 0)) for p in parts.values())
+        if dev > opts.max_simplify_deviation:
+            rec.status = "SKIPPED"
+            rec.detail["reverted"] = (
+                f"surface moved {dev:.2%} of the diagonal (limit {opts.max_simplify_deviation:.2%})"
+            )
+            needs_human.append(
+                f"cutting the engine's mesh to {opts.target_triangles:,} triangles moved its surface too far ({dev:.2%} of its size): "
+                f"the full mesh was kept ({tris:,} triangles) so it looks as made"
+            )
+        else:
+            cur = rec.version_id or cur
+            needs_human.append(
+                f"engine's mesh cut from {tris:,} to {after:,} triangles keeping its UVs (surface moved at most {dev:.2%} of its size "
+                "for 99% of points); its texture maps are untouched"
+            )
+    else:
+        needs_human.append(
+            "cutting the engine's mesh failed (see the step detail): the full mesh was kept, so it looks as made"
+        )
+    final = assets.load_scene(cur)
+    maps = sorted({ch for m in final.manifest.materials for ch in m.textures})
+    sizes = sorted({t.width for t in final.manifest.textures})
+    steps.append(
+        StepRecord(
+            "textures: keep the engine's own maps as made (no re-bake, no photo projection)",
+            "PASS",
+            0.0,
+            cur,
+            {"maps": maps, "sizes_px": sizes},
+        )
+    )
+    needs_human.append(
+        f"the engine's own texture maps were kept as made ({', '.join(maps) or 'none'}; {', '.join(map(str, sizes)) or '-'} px): "
+        "nothing was re-baked or projected from the photo"
+    )
+    return cur

@@ -13,6 +13,7 @@ from aro_studio.core.cancellation import CancellationToken
 from aro_studio.core.errors import InvalidInputError
 from aro_studio.geometry import doctor, ops
 from aro_studio.geometry.inspect import MeshReport, inspect_mesh
+from aro_studio.geometry.simplify_uv import simplify_keep_uv_op
 from aro_studio.scene.store import Scene
 from aro_studio.scene.transform import scene_bounds, stretch_scene, transform_scene
 
@@ -29,6 +30,7 @@ PART_OPS: dict[str, Callable[..., tuple[trimesh.Trimesh, ops.OpReport]]] = {
     "smooth": ops.smooth,
     "decimate": ops.decimate,
     "mesh_doctor": doctor.doctor_op,  # inspect, repair, re-check (bounded rounds; never makes the mesh worse)
+    "simplify_keep_uv": simplify_keep_uv_op,  # textured engine output: cut triangles, keep the UVs and so the engine's own maps
 }
 # Operations applied to the whole scene with one matrix so parts stay aligned.
 SCENE_OPS = {"orient", "align_yaw", "scale", "fit_dimensions", "uniform_scale", "set_pivot", "remove_ground"}
