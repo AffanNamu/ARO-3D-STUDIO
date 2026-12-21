@@ -87,7 +87,7 @@ def export_game_mesh(mesh: Any, target_faces: int, texture_px: int = 0) -> bytes
             v, f, center=aabb.mean(0), scale=(res + 3) / res * scale, resolution=res, band=1, project_back=0.0, bvh=bvh
         )
     )
-    cm.simplify(int(target_faces))
+    _cut_closed(cm, int(target_faces))
     v2, f2 = cm.read()
     if texture_px:
         try:
@@ -105,6 +105,35 @@ def export_game_mesh(mesh: Any, target_faces: int, texture_px: int = 0) -> bytes
     buf = io.BytesIO()
     out.export(buf, file_type="glb")
     return buf.getvalue()
+
+
+def _cut_closed(cm: Any, target_faces: int) -> None:
+    """Cut the rebuilt closed surface in ``cm`` down to ``target_faces`` without merging its thin double walls.
+
+    The GPU's quadric cut (``cm.simplify``) merges the two walls of every thin part: the Dec 21 keke came out with 6,709 edges shared
+    by 3+ triangles and 2,546 folded duplicate triangles, which mesh checkers report. Manifold's cut on the CPU keeps the surface a
+    closed 2-manifold (same test on a CPU stand-in, 7.5M -> 200k faces: 851 such edges with a plain quadric cut, 5 with this one, in
+    75 s on 4 cores). Upstream's own export cleans after its cut; that clean-up is the fallback when Manifold refuses the surface."""
+    import torch
+
+    from aro_studio.geometry import closed_cut
+
+    v, f = cm.read()
+    if closed_cut.available():
+        try:
+            v3, f3, rep = closed_cut.cut_closed_surface(v.cpu().numpy(), f.cpu().numpy(), target_faces)
+        except ValueError as e:
+            log.warning("manifold cut refused the rebuilt surface (%s); using the GPU cut and its clean-up", e)
+        else:
+            log.info("manifold cut: %s", rep)
+            cm.init(
+                torch.as_tensor(v3, dtype=v.dtype, device="cuda"), torch.as_tensor(f3, dtype=f.dtype, device="cuda")
+            )
+            return
+    cm.simplify(int(target_faces))
+    for step in ("remove_duplicate_faces", "remove_degenerate_faces", "repair_non_manifold_edges"):
+        if hasattr(cm, step):
+            getattr(cm, step)()
 
 
 TEXEL_QUERY_CHUNK = 1 << 20  # texels snapped and sampled per GPU call

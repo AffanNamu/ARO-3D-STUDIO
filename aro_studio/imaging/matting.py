@@ -68,6 +68,38 @@ def background_stats(image: Image.Image) -> dict:
     }
 
 
+def cast_shadow(
+    rgb: np.ndarray,
+    background: np.ndarray,
+    bg_color: list[int],
+    *,
+    k_lo: float = 0.3,
+    cos_min: float = 0.996,
+    grad_max: float = 10.0,
+    below: float = 0.55,
+) -> np.ndarray:
+    """The object's cast shadow on a studio floor: pixels that are a darker shade of the background colour (same hue, 30-100% as
+    bright), smooth (no texture), in the lower part of the object and touching the background. Kept in the matte, the 3D engine
+    builds the shadow as a flat plate under the object (the Dec 21 keke stood on a grey-green plate); grey parts of the object itself
+    are textured or not connected to the background, so they stay."""
+    b = np.asarray(bg_color, dtype=np.float32)
+    bn = float(np.linalg.norm(b)) + 1e-6
+    n = np.linalg.norm(rgb, axis=2) + 1e-6
+    k = n / bn
+    cos = (rgb @ b) / (n * bn)
+    g = ndimage.gaussian_filter(rgb.mean(axis=2), 1.0)
+    grad = np.hypot(ndimage.sobel(g, 0), ndimage.sobel(g, 1)) / 8.0
+    cand = (cos > cos_min) & (k > k_lo) & (k < 1.0) & (grad < grad_max) & ~background
+    rows = np.flatnonzero((~background).any(axis=1))
+    if not len(rows):
+        return np.zeros_like(background)
+    top, bot = int(rows[0]), int(rows[-1])
+    cand[: int(top + below * (bot - top))] = False
+    lab, _n = ndimage.label(cand)
+    touch = np.unique(lab[ndimage.binary_dilation(background, iterations=2) & cand])
+    return np.isin(lab, touch[touch != 0])
+
+
 class BorderColorMatte(BackgroundRemover):
     """Classical matting for plain/studio backgrounds.
 
@@ -79,6 +111,10 @@ class BorderColorMatte(BackgroundRemover):
 
     id = "border_color_matte"
     name = "Border-colour matte (classical)"
+
+    def __init__(self, remove_shadow: bool = True) -> None:
+        self.remove_shadow = remove_shadow
+        self.last_shadow_share = 0.0
 
     def available(self) -> tuple[bool, str]:
         return True, ""
@@ -94,6 +130,11 @@ class BorderColorMatte(BackgroundRemover):
         border_labels = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
         border_labels = border_labels[border_labels != 0]
         background = np.isin(labels, border_labels)
+        self.last_shadow_share = 0.0
+        if self.remove_shadow and background.any() and not background.all():
+            shadow = cast_shadow(rgb, background, stats["color"])
+            self.last_shadow_share = float(shadow.sum() / max(1, (~background).sum()))
+            background |= shadow
         fg = ~background
         fg = ndimage.binary_opening(fg, iterations=1)
         fg = ndimage.binary_closing(fg, iterations=2)

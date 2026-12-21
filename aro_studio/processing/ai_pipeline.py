@@ -292,12 +292,14 @@ def run_ai_pipeline(
     # UVs so its own maps stay valid, and skip smoothing, hole filling, the mesh doctor, projection and the re-bake
     keep_route = raw_textured and opts.keep_engine_texture
     prep_steps: list[dict[str, Any]] = [{"op": "orient", "params": {"up": up, "forward": fwd}}]
+    category = str(raw_scene.manifest.category)
+    if opts.remove_ground and category not in REAL_BASE_CATEGORIES:
+        # before the turn and the scale: a ground plate wider than the object sets both (the Dec 21 keke from our own engine stood
+        # on a plate made from the photo's floor shadow: the turn followed the plate and put the keke 45 degrees off). The cut only
+        # drops triangles, so a finished model keeps its UVs and maps: it runs in the keep route too
+        prep_steps.append({"op": "remove_ground"})
     if opts.auto_align_yaw and not opts.forward:
         prep_steps.append({"op": "align_yaw"})
-    category = str(raw_scene.manifest.category)
-    if opts.remove_ground and category not in REAL_BASE_CATEGORIES and not keep_route:
-        # before the scale: a ground disc wider than the object would otherwise set its length
-        prep_steps.append({"op": "remove_ground"})
     prep_steps.append({"op": "scale", "params": {"length_m": opts.length_m, "axis": "Z"}})
     if opts.width_m is not None or opts.height_m is not None:
         prep_steps.append({"op": "fit_dimensions", "params": {"width_m": opts.width_m, "height_m": opts.height_m}})

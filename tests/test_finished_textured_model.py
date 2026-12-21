@@ -157,3 +157,36 @@ def test_a_cut_that_moves_the_surface_too_far_is_refused(studio):
     cut = next(s for s in rep["steps"] if "cut triangles" in s["step"])
     assert cut["status"] == "SKIPPED"
     assert studio.assets.load_scene(rep["final_version_id"]).triangle_count == len(mesh.faces)
+
+
+def _on_a_plate(body: trimesh.Trimesh) -> trimesh.Trimesh:
+    """The body (long side on Z) standing on a thin, wide, diagonal plate, as our engine built the photo's floor shadow on Dec 21."""
+    plate = trimesh.creation.cylinder(radius=1.0, height=0.02, sections=48)
+    plate.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))  # flat on the ground (+Y up)
+    plate.apply_scale([3.4, 1.0, 1.4])  # wider and longer than the body (4 x 2): it would set the turn and the length
+    plate.apply_transform(trimesh.transformations.rotation_matrix(np.radians(45), [0, 1, 0]))
+    plate.apply_translation([0, body.bounds[0][1] - 0.01, 0])
+    v = np.r_[body.vertices, plate.vertices]
+    f = np.r_[body.faces, plate.faces + len(body.vertices)]
+    uv = np.r_[body.visual.uv, np.full((len(plate.vertices), 2), 0.5)]
+    out = trimesh.Trimesh(v, f, process=False)
+    out.visual = trimesh.visual.TextureVisuals(uv=uv, material=body.visual.material)
+    return out
+
+
+@needs_simplifier
+def test_a_ground_plate_is_cut_off_before_the_turn_and_the_maps_stay(studio):
+    body = finished_model(5)
+    body.apply_transform(
+        trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0])
+    )  # long side on Z, as the frame wants
+    raw_id, raw = _raw(studio, _on_a_plate(body))
+    opts = AIPipelineOptions(up="+Y", length_m=2.0, length_supplied=True, target_triangles=2_000, lod=False)
+    rep = run_ai_pipeline(studio.processing, studio.assets, raw_id, opts)
+    assert rep["ok"], [s for s in rep["steps"] if s["status"] != "PASS"]
+    final = studio.assets.load_scene(rep["final_version_id"])
+    v = np.concatenate([np.asarray(m.vertices) for m in final.meshes.values()])
+    ext = v.max(0) - v.min(0)
+    # the plate is gone and the body was not turned: its long side is still on Z and sets the 2 m length
+    assert ext[2] == pytest.approx(2.0, rel=0.02) and ext[0] == pytest.approx(1.0, rel=0.05), ext.round(3)
+    assert {t.sha256 for t in final.manifest.textures} == {t.sha256 for t in raw.manifest.textures}
