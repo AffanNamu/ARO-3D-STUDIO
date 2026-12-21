@@ -114,7 +114,7 @@ def bake_scene_textures(
     report: dict = {"groups": [], "skipped": []}
     for gi, (mat_name, members) in enumerate(groups.items()):
         src_names = [m for m in (members if source is None else src_scene.meshes) if m in src_scene.meshes]
-        found = [cs for m in src_names if (cs := part_colours(src_scene, m)) is not None]
+        found = [cs for m in src_names if isinstance(cs := part_colours(src_scene, m), ColourSource)]
         if not found:
             report["skipped"].append({"material": mat_name, "reason": "no vertex colours or colour texture to bake"})
             continue
