@@ -32,6 +32,16 @@ class MaterialCategory(str, Enum):
     LIGHTS = "lights"
     INTERIOR = "interior"
     GENERIC = "generic"
+    # engineering spec 2.3 (added 2026-12-21)
+    WOOD = "wood"
+    LEATHER = "leather"
+    FABRIC = "fabric"
+    CERAMIC = "ceramic"
+    STONE = "stone"
+    CONCRETE = "concrete"
+    SKIN = "skin"
+    WATER = "water"
+    TRANSLUCENT = "translucent"
 
 
 class MaterialDef(_M):
@@ -47,6 +57,9 @@ class MaterialDef(_M):
     alpha_mode: Literal["OPAQUE", "BLEND", "MASK"] = "OPAQUE"
     alpha_cutoff: float = Field(0.5, ge=0.0, le=1.0)
     double_sided: bool = False
+    # light passing through (glTF KHR_materials_transmission; 0 = opaque) and index of refraction (KHR_materials_ior; 1.5 = glTF default)
+    transmission: float = Field(0.0, ge=0.0, le=1.0)
+    ior: float = Field(1.5, ge=1.0, le=3.0)
     # channel -> texture name (see TextureDef). Channels: base_color, normal, roughness, metallic,
     # occlusion, emission
     textures: dict[str, str] = Field(default_factory=dict)
