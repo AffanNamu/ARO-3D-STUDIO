@@ -25,6 +25,9 @@ OPTIONAL = {
     "bpy",  # only imported by export/blender_worker.py, which runs inside a separate Blender process (optional backend)
     "mathutils",
 }
+# import name -> distribution, for packages whose installed metadata does not map the import name (scikit-image 0.25.2 on Python 3.10
+# in CI: importlib.metadata.packages_distributions() has no "skimage" entry there)
+IMPORT_TO_DIST = {"skimage": "scikit-image"}
 # libraries trimesh/fastapi/uvicorn load at runtime without us importing them
 RUNTIME_IMPLIED = {"mapbox-earcut", "rtree", "networkx", "scipy", "shapely", "python-multipart", "uvicorn", "pygltflib"}
 
@@ -64,7 +67,7 @@ def test_every_third_party_import_is_declared_in_requirements():
     req = declared("requirements.txt")
     missing = []
     for m in sorted(third_party_imports() - OPTIONAL):
-        dists = {norm(d) for d in dist_map.get(m, [m])}
+        dists = {norm(d) for d in dist_map.get(m, [IMPORT_TO_DIST.get(m, m)])}
         if not dists & req:
             missing.append(f"{m} (distribution {sorted(dists)})")
     assert not missing, f"imported but not in requirements.txt: {missing}"
