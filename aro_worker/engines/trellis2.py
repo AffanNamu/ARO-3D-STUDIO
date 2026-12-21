@@ -280,7 +280,14 @@ class Trellis2Engine(WorkerEngine):
         if cancelled():
             raise Cancelled()
         progress(0.75, f"Rebuilding a closed surface and baking its colours per texel ({s['target_faces']:,} faces)")
-        data = export_game_mesh(mesh, int(s["target_faces"]), int(s.get("texture_px", 0) or 0))
+        # the surface rebuild allocates outside torch's cache: on an A40 (48 GB) it ran out of memory at the
+        # 1536 grid with the models still on the GPU (Dec 21), so they wait on the CPU while it runs
+        self._pipe.cpu()
+        torch.cuda.empty_cache()
+        try:
+            data = export_game_mesh(mesh, int(s["target_faces"]), int(s.get("texture_px", 0) or 0))
+        finally:
+            self._pipe.cuda()
         peak = int(torch.cuda.max_memory_allocated() / 2**20)
         torch.cuda.empty_cache()
         progress(1.0, "done")
