@@ -29,6 +29,7 @@ from aro_studio.api.schemas import (
     ProcessBody,
     ProjectCreate,
     ProjectPatch,
+    RenderBody,
     StatusBody,
 )
 from aro_studio.app_context import StudioContext, build_context
@@ -727,6 +728,76 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             tmp.write_bytes(data)
             tmp.replace(f)
         return FileResponse(f, media_type="model/gltf-binary", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/render-qualities")
+    def render_qualities(c: StudioContext = C):
+        """The two render qualities (spec 9) and whether the final one can run here (it needs Blender)."""
+        from aro_studio import rendering
+
+        av = c.exports.blender.availability()
+        return {
+            "qualities": [
+                {
+                    **q.to_dict(),
+                    "available": True if q.name == "preview" else av["ok"],
+                    "how": [] if q.name == "preview" else av["how"],
+                }
+                for q in rendering.QUALITIES.values()
+            ],
+            "views": list(rendering.VIEWS),
+        }
+
+    @app.get("/api/versions/{vid}/render/preview.png")
+    def render_preview(vid: str, view: str = "3q", size: int = 768, c: StudioContext = C):
+        """A fast preview render (CPU, in-process), cached per version, view and size."""
+        from aro_studio import rendering
+
+        require_id(vid, "version")
+        c.assets.get_version(vid)
+        _, views, sz = rendering.check_request("preview", [view], size)
+        cache = c.layout.root / "cache" / "renders" / vid
+        cache.mkdir(parents=True, exist_ok=True)
+        f = cache / f"preview-{views[0]}-{sz}.png"
+        if not f.exists():
+            tmp = f.with_suffix(".tmp")
+            tmp.write_bytes(rendering.render_preview(c.assets.load_scene(vid), views[0], sz))
+            tmp.replace(f)
+        return FileResponse(f, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/versions/{vid}/render", status_code=202)
+    def render_final(vid: str, b: RenderBody, c: StudioContext = C):
+        """Queue final-quality renders (Blender Cycles, CPU). Answers at once with the exact reasons when Blender is missing."""
+        from aro_studio import rendering
+
+        v = c.assets.get_version(vid)
+        _, views, size = rendering.check_request("final", b.views, b.size)
+        av = c.exports.blender.availability()
+        if not av["ok"]:
+            raise EngineUnavailableError(
+                "Final renders need Blender, which is not available here: " + " ".join(av["reasons"]),
+                recommended_action=" ".join(av["how"]) or "Use the preview render.",
+            )
+        return c.jobs.submit(
+            "render",
+            {"version_id": vid, "views": views, "size": size, "samples": b.samples},
+            project_id=v["project_id"],
+            asset_id=v["asset_id"],
+            priority=b.priority,
+        )
+
+    @app.get("/api/versions/{vid}/render/final/{view}.png")
+    def render_final_file(vid: str, view: str, c: StudioContext = C):
+        from aro_studio import rendering
+
+        require_id(vid, "version")
+        if view not in rendering.VIEWS:
+            raise NotFoundError("Unknown view.")
+        f = c.layout.root / "cache" / "renders" / vid / f"final-{view}.png"
+        if not f.exists():
+            raise NotFoundError(
+                "No final render of this view yet.", recommended_action="Queue one with POST .../render."
+            )
+        return FileResponse(f, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
     @app.post("/api/versions/{vid}/inspect")
     def inspect_version(vid: str, c: StudioContext = C):

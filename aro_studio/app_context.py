@@ -111,6 +111,7 @@ def build_context(
         timeout_s=3 * s.job_timeout_s,  # three stages share one budget
     )
     jobs.register("cleanup", _cleanup_handler(layout, db), heavy=False)
+    jobs.register("render", _render_handler(assets, exports, layout), heavy=True)
     if start_workers:
         jobs.start()
     return StudioContext(
@@ -246,6 +247,26 @@ def _auto_process_handler(
         status = report.get("validation") or {}
         ctx.progress(0.99, f"Preparation complete · validation: {status.get('status', 'NEEDS_REVIEW')}")
         return report
+
+    return run
+
+
+def _render_handler(assets: AssetService, exports: ExportService, layout: StorageLayout):
+    """Final-quality renders (Blender Cycles on the CPU) of one version; see ``rendering``."""
+
+    def run(ctx) -> dict[str, Any]:
+        from aro_studio import rendering
+
+        vid = ctx.params["version_id"]
+        q, views, size = rendering.check_request("final", ctx.params.get("views"), ctx.params.get("size"))
+        samples = int(ctx.params.get("samples") or q.samples)
+        scene = assets.load_scene(vid)
+        ctx.progress(0.05, f"Rendering {len(views)} view(s) with Blender Cycles")
+        res = rendering.render_final(
+            scene, layout.root / "cache" / "renders" / vid, exports.blender, views=views, size=size, samples=samples
+        )
+        res["images"] = [{**i, "url": f"/api/versions/{vid}/render/final/{i['view']}.png"} for i in res["images"]]
+        return res
 
     return run
 

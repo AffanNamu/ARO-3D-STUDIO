@@ -96,6 +96,13 @@ class AutoProcessBody(BaseModel):
         return self
 
 
+class RenderBody(BaseModel):
+    views: list[str] | None = Field(None, max_length=6)  # None: the quality's default views
+    size: int | None = Field(None, ge=128, le=2048)
+    samples: int | None = Field(None, ge=4, le=512)
+    priority: int = Field(5, ge=1, le=9)
+
+
 class ExportBody(BaseModel):
     formats: list[str] = Field(default_factory=lambda: ["glb"], min_length=1, max_length=8)
     target: str = "unity"  # FBX conventions: unity | unreal | generic (only used by the Blender formats)

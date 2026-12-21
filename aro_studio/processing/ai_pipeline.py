@@ -82,6 +82,34 @@ class StepRecord:
     detail: dict[str, Any] = field(default_factory=dict)
 
 
+def step_timings(steps: list[StepRecord]) -> dict[str, Any]:
+    """Where the time went (engineering spec section 11): seconds and share per step, slowest first, and the process's peak
+    memory so far (resident set, MB; Linux and macOS)."""
+    total = sum(s.seconds for s in steps)
+    ordered = sorted(steps, key=lambda s: -s.seconds)
+    rows: list[dict[str, Any]] = [
+        {"step": s.step, "seconds": round(s.seconds, 2), "share": round(s.seconds / total, 3) if total else 0.0}
+        for s in ordered
+    ]
+    peak_mb = None
+    try:
+        import resource
+        import sys
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        peak_mb = round(
+            rss / (1024 * 1024) if sys.platform == "darwin" else rss / 1024, 1
+        )  # bytes on macOS, KB on Linux
+    except (ImportError, OSError):  # pragma: no cover - Windows has no resource module
+        pass
+    return {
+        "total_s": round(total, 2),
+        "steps": rows,
+        "slowest": rows[0]["step"] if rows else None,
+        "peak_rss_mb": peak_mb,
+    }
+
+
 def _has_colours(assets, version_id: str) -> bool:
     """Whether the engine's mesh carries its own colours: vertex colours, or a base-colour texture with UVs."""
     from aro_studio.textures.pipeline import part_colours
@@ -579,6 +607,7 @@ def run_ai_pipeline(
         "final_extents_m": [round(float(x), 4) for x in assets.load_scene(cur).combined().extents] if ok else None,
         "photo_camera": _photo_camera(steps),
         "category_profile": profile_applied,
+        "timings": step_timings(steps),
         "quality_score": (self_correction or {}).get("after"),
         "self_correction": None
         if self_correction is None

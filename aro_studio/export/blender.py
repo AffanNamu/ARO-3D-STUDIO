@@ -145,8 +145,12 @@ class BlenderBackend:
         views: tuple[str, ...] = ("front", "side", "rear", "top", "3q"),
         size: int = 640,
         samples: int = 24,
+        preset: str = "basic",
+        hdri: Path | None = None,
     ) -> list[Path]:
-        """Beauty renders of an asset's LOD0 by Blender (Cycles, CPU): an independent look with real textures, normal map and PBR lighting."""
+        """Beauty renders of an asset's LOD0 by Blender (Cycles, CPU): an independent look with real textures, normal map and PBR lighting.
+
+        ``preset`` ``basic`` is a quick look (one sun); ``final`` is the studio product shot (see ``rendering``)."""
         res = self._run(
             [
                 "render",
@@ -160,6 +164,9 @@ class BlenderBackend:
                 str(size),
                 "--samples",
                 str(samples),
+                "--preset",
+                preset,
+                *(["--hdri", str(hdri)] if hdri else []),
             ]
         )
         if not res.get("ok"):
