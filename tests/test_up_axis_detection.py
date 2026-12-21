@@ -72,7 +72,11 @@ def test_native_up_is_detected_recorded_and_used_by_the_preparation(api):
     r = c.post(
         "/api/convert",
         files={"file": ("truck.png", reference_png(), "image/png")},
-        data={"category": "heavy_truck", "length_m": "6.0"},
+        data={
+            "category": "heavy_truck",
+            "length_m": "6.0",
+            "texture_resolution": "1024",
+        },  # vehicle profile default is 2048; 1024 keeps this CPU test fast,
     )
     assert r.status_code == 202, r.text
     done = wait(c, r.json()["job"]["job_id"], timeout=180)

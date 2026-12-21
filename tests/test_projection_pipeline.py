@@ -55,7 +55,11 @@ def test_geometry_only_engine_gets_its_colour_from_the_reference_photo(api):
     r = c.post(
         "/api/convert",
         files={"file": ("truck.png", buf.getvalue(), "image/png")},
-        data={"category": "heavy_truck", "length_m": "6.0"},
+        data={
+            "category": "heavy_truck",
+            "length_m": "6.0",
+            "texture_resolution": "1024",
+        },  # vehicle profile default is 2048; 1024 keeps this CPU test fast,
     )
     assert r.status_code == 202, r.text
     done = wait(c, r.json()["job"]["job_id"], timeout=300)
@@ -116,7 +120,11 @@ def test_painted_engine_gets_the_photo_laid_over_its_colours_without_mirroring(t
         r = c.post(
             "/api/convert",
             files={"file": ("truck.png", buf.getvalue(), "image/png")},
-            data={"category": "heavy_truck", "length_m": "6.0"},
+            data={
+                "category": "heavy_truck",
+                "length_m": "6.0",
+                "texture_resolution": "1024",
+            },  # vehicle profile default is 2048; 1024 keeps this CPU test fast,
         )
         assert r.status_code == 202, r.text
         done = wait(c, r.json()["job"]["job_id"], timeout=300)

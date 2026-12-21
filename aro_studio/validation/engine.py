@@ -952,8 +952,17 @@ def _category_score(results: list[CheckResult]) -> float | None:
 
 
 def run_validation(scene: Scene, category_id: str, config: ValidationConfig | None = None) -> dict[str, Any]:
-    config = config or ValidationConfig()
     cat = get_category(category_id)
+    if config is None:
+        # no settings given: the category's profile sets the triangle budget and texel density targets (engineering spec 3)
+        from aro_studio.categories.profiles import get_profile
+
+        prof = get_profile(category_id)
+        config = ValidationConfig(
+            tri_budget_lod0=prof.max_triangles,
+            min_texel_density_px_m=prof.min_texel_density_px_m,
+            target_texel_density_px_m=prof.target_texel_density_px_m,
+        )
     ctx = Ctx(scene=scene, config=config, category_id=category_id, is_vehicle=cat.group == "vehicles", group=cat.group)
     t0 = time.perf_counter()
     results: list[CheckResult] = [run(ctx) for _, _, _, _, run in RULES]

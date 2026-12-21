@@ -198,6 +198,7 @@ def _auto_process_handler(
             target_triangles=int(ctx.params.get("target_triangles", 24_000)),
             texture_resolution=int(ctx.params.get("texture_resolution", 1024)),
             lod=bool(ctx.params.get("lod", True)),
+            explicit_settings=frozenset(k for k in ("target_triangles", "texture_resolution") if k in ctx.params),
             tri_budget=settings.tri_budget_lod0,
             reference=_reference_cutout(assets, sources, raw_version_id, provenance),
         )
@@ -228,6 +229,7 @@ def _auto_process_handler(
             "validation": report["validation"],
             "needs_human": report["needs_human"],
             "steps": report["steps"],
+            "category_profile": report.get("category_profile", {}),
         }
         ctx.annotate(auto_pipeline=summary)
         if not report["ok"]:

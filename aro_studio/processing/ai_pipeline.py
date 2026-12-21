@@ -56,6 +56,12 @@ class AIPipelineOptions:
         True  # cut a ground disc/plate the engine added under the object (never for buildings, roads, bridges)
     )
     protect_thin_parts: bool = True  # smooth thin parts (mirrors, poles, legs) less, so they keep their shape
+    explicit_settings: frozenset[str] = (
+        frozenset()
+    )  # settings the person chose: the category profile never changes these
+    category_profile: bool = (
+        True  # fill settings still at their defaults from the category's profile (categories.profiles)
+    )
     mesh_doctor: bool = (
         True  # after decimation: inspect, repair, re-check (geometry.doctor); rebuilds a closed shell only when needed
     )
@@ -131,6 +137,43 @@ def _photo_camera(steps: list[StepRecord]) -> dict[str, float] | None:
     return None
 
 
+def apply_category_profile(opts: AIPipelineOptions, category: str) -> tuple[AIPipelineOptions, dict[str, Any]]:
+    """Settings the caller left at their defaults take the category profile's value (engineering spec section 3).
+
+    Anything set explicitly wins. Returns the new options and what was taken from the profile (reported in the result)."""
+    from dataclasses import fields, replace
+
+    from aro_studio.categories.profiles import get_profile
+
+    try:
+        prof = get_profile(category)
+    except StudioError:
+        return opts, {}
+    defaults = {f.name: f.default for f in fields(AIPipelineOptions)}
+    changes: dict[str, Any] = {}
+
+    def untouched(name: str) -> bool:
+        return name not in opts.explicit_settings and getattr(opts, name) == defaults[name]
+
+    if untouched("target_triangles") and prof.target_triangles != opts.target_triangles:
+        changes["target_triangles"] = min(prof.target_triangles, 25_000)  # the UV unwrap limit
+    if untouched("texture_resolution") and prof.texture_resolution != opts.texture_resolution:
+        changes["texture_resolution"] = prof.texture_resolution
+    if opts.tri_budget is None:
+        changes["tri_budget"] = prof.max_triangles
+    if not opts.length_supplied and opts.length_m == defaults["length_m"] and prof.default_length_m:
+        changes["length_m"] = prof.default_length_m
+    applied = {
+        "category": category,
+        **changes,
+        "allow_rebuild": prof.allow_rebuild,
+        "max_shape_change": prof.max_shape_change,
+    }
+    applied["min_texel_density_px_m"] = prof.min_texel_density_px_m
+    applied["target_texel_density_px_m"] = prof.target_texel_density_px_m
+    return replace(opts, **changes), applied
+
+
 def run_ai_pipeline(
     processing: ProcessingService,
     assets,
@@ -145,6 +188,9 @@ def run_ai_pipeline(
     if check_cancel:
         check_cancel()
     raw_scene = assets.load_scene(raw_version_id)
+    profile_applied: dict[str, Any] = {}
+    if opts.category_profile:
+        opts, profile_applied = apply_category_profile(opts, str(raw_scene.manifest.category))
     ext = np.asarray(raw_scene.combined().extents)
     up, fwd, needs_human = choose_axes(ext, opts)
     from aro_studio.assets.taxonomy import get_category
@@ -290,7 +336,17 @@ def run_ai_pipeline(
                 # what the light fixes leave (open double sheets, faces crossing each other, loose bits): the doctor repairs it in at most
                 # 3 rounds and keeps a round only when it lowers the defect score and moves the surface less than 1.5% of the model's size
                 *(
-                    [{"op": "mesh_doctor", "params": {"max_rounds": 3, "target_faces": opts.target_triangles}}]
+                    [
+                        {
+                            "op": "mesh_doctor",
+                            "params": {
+                                "max_rounds": 3,
+                                "target_faces": opts.target_triangles,
+                                "allow_rebuild": profile_applied.get("allow_rebuild", True),
+                                "max_shape_change": profile_applied.get("max_shape_change", 0.015),
+                            },
+                        }
+                    ]
                     if opts.mesh_doctor
                     else []
                 ),
@@ -413,6 +469,11 @@ def run_ai_pipeline(
                     check_intersections=opts.validation_intersections,
                     size_confirmed=opts.length_supplied,
                     **({"tri_budget_lod0": opts.tri_budget} if opts.tri_budget else {}),
+                    **{
+                        k: profile_applied[k]
+                        for k in ("min_texel_density_px_m", "target_texel_density_px_m")
+                        if k in profile_applied
+                    },
                 ),
             )
             steps.append(
@@ -449,6 +510,7 @@ def run_ai_pipeline(
         "validation": validation,
         "final_extents_m": [round(float(x), 4) for x in assets.load_scene(cur).combined().extents] if ok else None,
         "photo_camera": _photo_camera(steps),
+        "category_profile": profile_applied,
         "steps": [s.__dict__ for s in steps],
         "options": {k: v for k, v in opts.__dict__.items() if k != "vehicle_spec"},
     }

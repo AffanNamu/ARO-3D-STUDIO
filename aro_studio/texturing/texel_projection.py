@@ -329,8 +329,11 @@ def project_views_to_texture(
         cx = float((pos[:, 0].min() + pos[:, 0].max()) / 2.0)
         mirror = pos[~known].copy()
         mirror[:, 0] = 2.0 * cx - mirror[:, 0]
-        dist, idx = cKDTree(pos[seen]).query(mirror)
-        ok = dist < 0.015 * diag
+        # bounded search: a texel with no seen texel near its mirror point stops early instead of searching the whole tree
+        # (unbounded, this query was two thirds of a 2048 px bake on CPU)
+        reach = 0.015 * diag
+        dist, idx = cKDTree(pos[seen]).query(mirror, distance_upper_bound=reach, workers=-1)
+        ok = dist < reach
         todo = np.where(~known)[0][ok]
         src = np.where(seen)[0][idx[ok]]
         colours[todo] = colours[src]

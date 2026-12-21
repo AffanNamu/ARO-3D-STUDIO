@@ -226,6 +226,19 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             "processing_operations": OPERATIONS,
         }
 
+    @app.get("/api/categories/{category_id}/plan")
+    def category_plan(
+        category_id: str, has_image: bool = True, prefer_template: bool = False, template: str | None = None
+    ):
+        """How the Studio would build an object of this category (engineering spec 3, 4 and 13): strategy, settings, stages."""
+        from aro_studio.categories.planner import plan_generation
+        from aro_studio.categories.profiles import get_profile
+
+        plan = plan_generation(
+            category_id, has_reference_image=has_image, prefer_template=prefer_template, template=template
+        )
+        return {"plan": plan.to_dict(), "profile": get_profile(category_id).to_dict()}
+
     @app.get("/api/audit")
     def audit(limit: int = 100, c: StudioContext = C):
         return {"items": c.audit.recent(min(limit, 500))}
@@ -460,8 +473,8 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
         auto_align_yaw: str | None = Form(None),
         up: str | None = Form(None, pattern=r"^[+-][XYZ]$"),
         forward: str | None = Form(None, pattern=r"^[+-][XYZ]$"),
-        target_triangles: int = Form(24_000, ge=100, le=25_000),
-        texture_resolution: int = Form(1024),
+        target_triangles: int | None = Form(None, ge=100, le=25_000),  # None: the category profile decides
+        texture_resolution: int | None = Form(None),  # None: the category profile decides
         lod: str | None = Form(None),
         formats: str = Form("glb"),
         use_cache: str | None = Form(None),
@@ -477,7 +490,7 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
         """
         if up and forward and up[1] == forward[1]:
             raise InvalidInputError("Up and forward directions must use different axes.")
-        if texture_resolution not in (512, 1024, 2048):
+        if texture_resolution is not None and texture_resolution not in (512, 1024, 2048):
             raise InvalidInputError("texture_resolution must be 512, 1024 or 2048.")
         fmts = [f for f in (x.strip() for x in formats.split(",")) if f]
         if not fmts or len(fmts) > 8 or any(f not in EXPORT_FORMATS for f in fmts):
@@ -554,8 +567,6 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             "preprocess": preprocess_value,
             "use_cache": form_flag(use_cache, True),
             "force": force,
-            "target_triangles": target_triangles,
-            "texture_resolution": texture_resolution,
             "lod": form_flag(lod, True),
             "formats": fmts,
             "length_supplied": length_m is not None,  # otherwise the size is a flagged placeholder
@@ -568,6 +579,11 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             ("height_m", height_m),
             ("up", up),
             ("forward", forward),
+            (
+                "target_triangles",
+                target_triangles,
+            ),  # only when the person set it: otherwise the category profile decides
+            ("texture_resolution", texture_resolution),
         ):
             if value is not None:
                 params[key] = value
