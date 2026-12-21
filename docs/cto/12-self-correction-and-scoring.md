@@ -40,6 +40,10 @@ at 49; `uncapped` keeps the number before the cap so the loop can still see prog
 | rebake_textures / raise_texture_resolution (up to 2048) | T005-T008 / T009 |
 | rebuild_lods / rebuild_collision / reset_pivot / prune_materials | L001-L007 / C001-C004 / U006 / M004 |
 
+In the pipeline the loop skips the geometry repair (the mesh doctor ran minutes earlier with the same limits), never raises a
+texture size or changes a triangle count the person chose, reuses the validation it was handed, and starts no round after 90 s
+(`self_correct_budget_s`). With nothing to repair it adds no measurable time (test truck on CPU: 119.5 s off, 118.8 s on).
+
 Nothing is deleted: a discarded try stays in the asset's history. The pipeline runs the loop after validation (option
 `self_correct`, on by default) and reports `quality_score`, `self_correction` (rounds, fixed, remaining) and the score line in
 `needs_human`. If the loop fails, the validated version stands.
@@ -58,12 +62,14 @@ The 19 Dec keke stays capped at 49 because its wheels are fused into the body (V
 them, so the loop names that for a person. Under the cap it fixed eight checks (C001, G005, G008, G009, L002-L004, U006). The
 template's shape is unchanged; it gained collision and LODs. Visual quality is "not measured" in all three (no looks model on CPU).
 
-Full CPU suite: 553 passed, 1 old local setup failure (the `jwt` packaging check, which passes in CI).
+Full CPU suite: 554 passed, 1 old local setup failure (the `jwt` packaging check, which passes in CI).
 
 ## Fixed on the way
 
 * Welding for hole filling kept UV seams split, so on a textured mesh every seam looked like a hole and the doctor refused its own
   repair. `merge_vertices(positions_only=True)` welds across seams; the loop uses it only before a re-bake.
+* The first push timed out 2 CI test jobs: in the pipeline the loop re-ran the mesh doctor and re-baked a 1024 texture the test
+  had chosen at 2048. Both are now skipped (above).
 * The first loop compared capped totals: on a model with a critical failure every repair looked useless (49 -> 49) and was dropped.
 
 ## Not done yet

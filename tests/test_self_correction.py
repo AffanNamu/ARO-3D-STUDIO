@@ -167,3 +167,19 @@ def test_pipeline_reports_the_spec_score(studio):
     assert rep["quality_score"] and set(rep["quality_score"]["dimensions"]) == set(DIMENSIONS)
     assert rep["self_correction"]["score_after"] >= rep["self_correction"]["score_before"]
     assert any("quality score (spec, 8 dimensions)" in n for n in rep["needs_human"])
+
+
+def test_skipped_repairs_are_never_tried_and_a_given_validation_is_reused(studio):
+    asset, good = _prop_version(studio)
+    bad = _damage(studio, asset, good, hole=False)
+    from aro_studio.validation.engine import profile_config
+
+    val = studio.processing.validation.validate_version(bad, profile_config("prop"))
+    out = sc.run_self_correction(
+        studio.processing, bad, "prop", skip={"rebuild_collision"}, start_validation=val, max_rounds=2
+    )
+    assert all(r["repair"] != "rebuild_collision" for r in out["rounds"])
+    assert "C001" in out["remaining"]
+    # an exhausted time budget starts no round at all
+    out = sc.run_self_correction(studio.processing, bad, "prop", time_budget_s=-1.0)
+    assert out["rounds"] == [] and out["stopped_by_time_budget"]

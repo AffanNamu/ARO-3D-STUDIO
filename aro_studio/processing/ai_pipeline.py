@@ -61,6 +61,7 @@ class AIPipelineOptions:
     )  # settings the person chose: the category profile never changes these
     self_correct: bool = True  # after validation: score on the spec's 8 dimensions, repair weak ones, keep the best (quality.self_correct)
     self_correct_rounds: int = 4  # at most this many repairs, one per round
+    self_correct_budget_s: float = 90.0  # no new repair round starts after this many seconds
     category_profile: bool = (
         True  # fill settings still at their defaults from the category's profile (categories.profiles)
     )
@@ -515,6 +516,19 @@ def run_ai_pipeline(
                 target_triangles=opts.target_triangles,
                 allow_rebuild=bool(profile_applied.get("allow_rebuild", True)),
                 max_shape_change=float(profile_applied.get("max_shape_change", 0.015)),
+                # the mesh doctor already ran in the decimation step with these limits: running it again only costs time; and
+                # a texture size or triangle count the person chose is never changed by a repair
+                skip=frozenset(
+                    name
+                    for name, cond in (
+                        ("geometry_repair", opts.mesh_doctor),
+                        ("raise_texture_resolution", "texture_resolution" in opts.explicit_settings),
+                        ("decimate_to_budget", "target_triangles" in opts.explicit_settings),
+                    )
+                    if cond
+                ),
+                time_budget_s=opts.self_correct_budget_s,
+                start_validation=validation,
             )
             if self_correction["changed"]:
                 cur = self_correction["best_version_id"]

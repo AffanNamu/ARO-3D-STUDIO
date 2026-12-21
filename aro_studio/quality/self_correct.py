@@ -139,12 +139,16 @@ def run_self_correction(
     allow_rebuild: bool = True,
     max_shape_change: float = 0.015,
     looks: float | None = None,
+    skip: frozenset[str] | set[str] = frozenset(),
+    start_validation: dict[str, Any] | None = None,
+    time_budget_s: float | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run the loop on a validated version. ``config`` is the ``ValidationConfig`` the pipeline validated with.
 
     Returns the best version (``best_version_id``, possibly the one passed in), the score before and after, every round, the
-    checks fixed and the checks a person still has to look at."""
+    checks fixed and the checks a person still has to look at. ``skip`` names repairs not to try (the pipeline skips the
+    geometry repair: its mesh doctor ran minutes earlier with the same limits). No new round starts after ``time_budget_s``."""
     assets = processing.assets
     if config is None:
         from aro_studio.validation.engine import profile_config
@@ -229,11 +233,21 @@ def run_self_correction(
             return downstream(new, vid, bake=False, size=size)
         raise ValueError(f"unknown repair {rep.name}")
 
-    start_val, start = validate(version_id)
+    if (
+        start_validation is not None
+    ):  # the caller just validated this version with the same config: no need to do it twice
+        start_val, start = start_validation, spec_score(start_validation, category, looks=looks)
+    else:
+        start_val, start = validate(version_id)
     best_vid, best_val, best = version_id, start_val, start
-    tried: set[str] = set()
+    tried: set[str] = set(skip)
     rounds: list[dict[str, Any]] = []
+    started = time.perf_counter()
+    stopped_by_time = False
     for i in range(max(0, int(max_rounds))):
+        if time_budget_s is not None and time.perf_counter() - started > time_budget_s:
+            stopped_by_time = True
+            break
         size = _texture_size(assets.load_scene(best_vid))
         rep = plan_repair(best, best_val, tried, texture_resolution=size)
         if rep is None:
@@ -277,6 +291,7 @@ def run_self_correction(
         "after": best.to_dict(),
         "validation": best_val,
         "rounds": rounds,
+        "stopped_by_time_budget": stopped_by_time,
         "fixed": sorted(set(_failed(start_val)) - set(_failed(best_val))),
         "remaining": sorted(_failed(best_val)),
         "needs_human": needs_human(best_val),
