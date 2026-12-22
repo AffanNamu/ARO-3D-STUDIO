@@ -116,7 +116,7 @@ def test_password_opens_the_studio(browser, tmp_path, shots):
 
         page.fill(".lock input", "wrong-password")
         page.click(".lock button")
-        page.wait_for_function("document.querySelector('.lock-problem').textContent.includes('not right')")
+        page.wait_for_selector(".lock-problem:has-text('not right')")
         assert page.is_visible(".lock")
         page.screenshot(path=str(shots / "lock_wrong_password_phone.png"))
 
