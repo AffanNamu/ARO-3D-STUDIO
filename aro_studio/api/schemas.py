@@ -59,6 +59,15 @@ class ProcessBody(BaseModel):
     priority: int = Field(5, ge=1, le=9)
 
 
+class KekeTemplateBody(BaseModel):
+    """Optional fitting for the keke template: a source photo of the project sets its paint colours, sizes are in metres."""
+
+    source_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    length_m: float | None = Field(None, ge=2.0, le=4.0)
+    width_m: float | None = Field(None, ge=1.0, le=2.0)
+    height_m: float | None = Field(None, ge=1.4, le=2.4)
+
+
 class AutoProcessBody(BaseModel):
     """Settings for a non-destructive prepare/optimise/validate pass on a raw mesh."""
 
@@ -78,6 +87,8 @@ class AutoProcessBody(BaseModel):
     target_triangles: int = Field(24_000, ge=100, le=25_000)
     texture_resolution: Literal[512, 1024, 2048] = 1024
     lod: bool = True
+    # a finished textured model (Tripo, Meshy, Rodin...): keep its own mesh and maps, only cut triangles (False: clean up and re-bake)
+    keep_engine_texture: bool = True
     priority: int = Field(5, ge=1, le=9)
 
     @model_validator(mode="after")
@@ -85,6 +96,13 @@ class AutoProcessBody(BaseModel):
         if self.up and self.forward and self.forward[1] == self.up[1]:
             raise ValueError("Up and forward directions must use different axes.")
         return self
+
+
+class RenderBody(BaseModel):
+    views: list[str] | None = Field(None, max_length=6)  # None: the quality's default views
+    size: int | None = Field(None, ge=128, le=2048)
+    samples: int | None = Field(None, ge=4, le=512)
+    priority: int = Field(5, ge=1, le=9)
 
 
 class ExportBody(BaseModel):

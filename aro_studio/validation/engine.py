@@ -51,6 +51,10 @@ class ValidationConfig:
     # None = nobody asserted anything (an authored asset); False = the size is an ASSUMED placeholder (e.g. an AI reconstruction whose real
     # size nobody supplied); True = a person confirmed the real-world size.
     size_confirmed: bool | None = None
+    # texels per metre on textured parts (engineering spec 2.4). Published guidance: 256-512 px/m for mobile/VR, 512-1024 for
+    # third-person games (strayspark.studio texture resolution guide, read 2026-12-21). The game ships as WebGL, so the floor is 256.
+    min_texel_density_px_m: float = 256.0
+    target_texel_density_px_m: float = 512.0
 
 
 @dataclass
@@ -76,6 +80,7 @@ class Ctx:
     group: str
     part_reports: dict[str, Any] = field(default_factory=dict)
     dry_export: dict[str, Any] | None = None
+    uv_reports: dict[str, Any] | None = None
 
 
 Rule = Callable[[Ctx], CheckResult]
@@ -344,6 +349,97 @@ def t005(c: Ctx):
             if uv is None or not np.isfinite(uv).all() or uv.min() < -1e-4 or uv.max() > 1 + 1e-4:
                 bad.append(p.name)
     return (P, "UVs present and within 0..1") if not bad else (F, f"missing/out-of-range UVs: {bad[:6]}")
+
+
+def _uv_reports(c: Ctx) -> dict[str, Any]:
+    """UV quality per textured part (cached on the context), with the texture size its material uses."""
+    if c.uv_reports is not None:
+        return c.uv_reports
+    from aro_studio.textures.uv_quality import uv_report
+
+    man = c.scene.manifest
+    out: dict[str, Any] = {}
+    for p in man.parts:
+        mat = man.material(p.material) if p.material else None
+        tex_name = (mat.textures.get("base_color") or mat.textures.get("normal")) if mat else None
+        if not tex_name:
+            continue
+        tex = man.texture(tex_name)
+        res = max(tex.width, tex.height) if tex else 1024
+        out[p.name] = uv_report(c.scene.meshes[p.name], resolution=int(res))
+    c.uv_reports = out
+    return out
+
+
+@rule("T007", "textures", Severity.MAJOR, "UV islands do not overlap")
+def t007(c: Ctx):
+    reps = _uv_reports(c)
+    if not reps:
+        return NA, "no textured parts"
+    worst = {n: r.overlap_share for n, r in reps.items() if r.has_uvs}
+    bad = {n: v for n, v in worst.items() if v > 0.01}
+    warn = {n: v for n, v in worst.items() if 0.001 < v <= 0.01}
+    d = {"overlap_share": worst}
+    if bad:
+        return (
+            F,
+            f"UV islands overlap on {len(bad)} part(s) (worst {max(bad.values()):.1%} of the used UV space): a baked texture shows the wrong colour there",
+            d,
+        )
+    if warn:
+        return W, f"small UV overlaps on {len(warn)} part(s) (worst {max(warn.values()):.2%})", d
+    return P, "no overlapping UV islands", d
+
+
+@rule("T008", "textures", Severity.MINOR, "UV stretch is low")
+def t008(c: Ctx):
+    reps = _uv_reports(c)
+    if not reps:
+        return NA, "no textured parts"
+    stretch = {n: max(r.stretch_bad_share, r.anisotropy_bad_share) for n, r in reps.items() if r.has_uvs}
+    bad = {n: v for n, v in stretch.items() if v > 0.10}
+    d = {"stretched_area_share": stretch}
+    if bad:
+        return (
+            W,
+            f"{len(bad)} part(s) have over 10% of their surface stretched or squeezed in UV (worst {max(bad.values()):.0%})",
+            d,
+        )
+    return P, "UV stretch within 0.5x-2x (and anisotropy under 3) on at least 90% of every textured part", d
+
+
+@rule("T009", "textures", Severity.MINOR, "Texel density meets the target")
+def t009(c: Ctx):
+    reps = _uv_reports(c)
+    if not reps:
+        return NA, "no textured parts"
+    dens = {n: r.texel_density_px_m for n, r in reps.items() if r.has_uvs and r.texel_density_px_m}
+    if not dens:
+        return NA, "no measurable UVs"
+    low = {n: d["median"] for n, d in dens.items() if d["median"] < c.config.min_texel_density_px_m}
+    uneven = {
+        n: round(d["p90"] / max(d["p10"], 1e-6), 2) for n, d in dens.items() if d["p90"] > 4 * max(d["p10"], 1e-6)
+    }
+    under = {n: d["median"] for n, d in dens.items() if d["median"] < c.config.target_texel_density_px_m}
+    det = {
+        "texel_density_px_m": dens,
+        "minimum": c.config.min_texel_density_px_m,
+        "target": c.config.target_texel_density_px_m,
+    }
+    if low or uneven:
+        parts = [f"{n}: {v:.0f} px/m" for n, v in low.items()] + [f"{n}: p90/p10 = {v}" for n, v in uneven.items()]
+        return (
+            W,
+            f"texel density too low or uneven ({'; '.join(parts[:4])}); minimum {c.config.min_texel_density_px_m:.0f} px/m",
+            det,
+        )
+    if under:
+        return (
+            P,
+            f"texel density above the {c.config.min_texel_density_px_m:.0f} px/m minimum, under the {c.config.target_texel_density_px_m:.0f} px/m target on {len(under)} part(s)",
+            det,
+        )
+    return P, f"texel density at or above {c.config.target_texel_density_px_m:.0f} px/m", det
 
 
 @rule("T006", "textures", Severity.MINOR, "Vertex colours are baked to textures")
@@ -855,9 +951,24 @@ def _category_score(results: list[CheckResult]) -> float | None:
     return None if den == 0 else 100.0 * num / den
 
 
+def profile_config(category_id: str, **overrides: Any) -> ValidationConfig:
+    """The validator settings for a category when nobody gave any: its profile's triangle budget and texel density targets
+    (engineering spec 3). ``overrides`` win."""
+    from aro_studio.categories.profiles import get_profile
+
+    prof = get_profile(category_id)
+    base: dict[str, Any] = {
+        "tri_budget_lod0": prof.max_triangles,
+        "min_texel_density_px_m": prof.min_texel_density_px_m,
+        "target_texel_density_px_m": prof.target_texel_density_px_m,
+    }
+    return ValidationConfig(**{**base, **overrides})
+
+
 def run_validation(scene: Scene, category_id: str, config: ValidationConfig | None = None) -> dict[str, Any]:
-    config = config or ValidationConfig()
     cat = get_category(category_id)
+    if config is None:
+        config = profile_config(category_id)
     ctx = Ctx(scene=scene, config=config, category_id=category_id, is_vehicle=cat.group == "vehicles", group=cat.group)
     t0 = time.perf_counter()
     results: list[CheckResult] = [run(ctx) for _, _, _, _, run in RULES]

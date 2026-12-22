@@ -99,10 +99,27 @@ def cgroup_memory() -> tuple[int, int] | None:
             raw = Path(limit_f).read_text().strip()
             if not raw.isdigit() or int(raw) >= 2**50:  # "max" or the v1 "unlimited" sentinel
                 continue
-            return int(raw) // 2**20, int(Path(usage_f).read_text().strip()) // 2**20
+            used = int(Path(usage_f).read_text().strip())
+            # the usage counts the page cache too (model files just read or downloaded), which the kernel frees on demand: count
+            # it as available, or a worker that has just downloaded and loaded its weights reads as having no RAM left (Dec 20: a
+            # 48 GB A40 pod showed 2 MB "available" with 33 GB of it page cache, and refused every job)
+            used -= _file_cache_bytes(Path(usage_f).parent)
+            return int(raw) // 2**20, max(0, used) // 2**20
         except (OSError, ValueError):
             continue
     return None
+
+
+def _file_cache_bytes(cgroup_dir: Path) -> int:
+    """The cgroup's page cache (``file`` in cgroup v2, ``total_cache`` in v1), 0 when it cannot be read."""
+    try:
+        for line in (cgroup_dir / "memory.stat").read_text().splitlines():
+            key, _, value = line.partition(" ")
+            if key in ("file", "total_cache"):
+                return int(value)
+    except (OSError, ValueError):
+        pass
+    return 0
 
 
 def cgroup_memory_limit_mb() -> int | None:

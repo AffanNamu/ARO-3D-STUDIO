@@ -169,3 +169,27 @@ def test_the_texture_lands_where_the_asset_says_not_mirrored(blender_studio):
         assert c > 0.9, (
             f"colour channel {name} does not follow |{name}| (corr {c:.2f}): the texture is mirrored or scrambled"
         )
+
+
+@needs_blender
+def test_final_render_is_a_framed_studio_shot_with_a_contact_shadow(blender_studio, tmp_path):
+    """Phase 6: the ``final`` preset (studio lights, shadow-catching floor, denoised) on a real Cycles run, small and quick."""
+    from PIL import Image
+
+    from aro_studio import rendering
+
+    sc = textured_scene()
+    out = rendering.render_final(
+        sc, tmp_path / "r", blender_studio.exports.blender, views=["3q", "front"], size=192, samples=8
+    )
+    assert [i["view"] for i in out["images"]] == ["3q", "front"]
+    img = np.asarray(Image.open(tmp_path / "r" / "final-3q.png").convert("RGB")).astype(float)
+    bg = np.asarray(rendering_bg := (0.93, 0.93, 0.94)) * 255.0
+    corner = img[:12, :12].reshape(-1, 3).mean(axis=0)
+    assert np.abs(corner - bg).max() < 12, (corner, rendering_bg)  # studio background, laid in after the render
+    differs = np.abs(img - bg).sum(axis=2) > 40
+    cols = np.where(differs.any(axis=0))[0]
+    assert cols.size and (cols.max() - cols.min()) / img.shape[1] > 0.55  # the model fills the frame
+    # under the model, darker than the background: the floor's contact shadow
+    rows = np.where(differs.any(axis=1))[0]
+    assert rows.size and img[min(rows.max() + 2, img.shape[0] - 1)].mean() <= bg.mean()

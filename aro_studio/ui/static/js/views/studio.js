@@ -170,6 +170,8 @@ function srcBody() {
   }
   if (a.category === 'heavy_truck') c.append(h('div', { style: { marginTop: '8px' } }, h('button', { class: 'btn', onclick: async () => { try { const v = await api.post(`/api/assets/${a.asset_id}/reference/titan480`); toast('Reference created', 'Procedural ARO TITAN 480 (not AI-generated)', 'ok'); nav(`#/studio/${a.asset_id}/${v.version_id}`); } catch (e) { errorToast(e); } } }, 'Create ARO TITAN 480 reference'),
     h('div', { class: 'hint', style: { marginTop: '4px' } }, 'An original, procedurally authored 6×4 tractor: clearly labelled, never presented as AI output. It lets every stage after reconstruction run for real.')));
+  if (a.category === 'special_vehicle') c.append(h('div', { style: { marginTop: '8px' } }, h('button', { class: 'btn', onclick: async () => { try { const v = await api.post(`/api/assets/${a.asset_id}/reference/keke`, gen && gen.input_image_sha256 ? { source_sha256: gen.input_image_sha256 } : {}); toast('Template created', 'Hand-built ARO KEKE (not AI-generated)', 'ok'); nav(`#/studio/${a.asset_id}/${v.version_id}`); } catch (e) { errorToast(e); } } }, 'Create clean keke template'),
+    h('div', { class: 'hint', style: { marginTop: '4px' } }, 'A hand-built keke with clean flat colours, coloured from your photo when there is one. Clearly labelled, never presented as AI output.')));
   if (gen) c.append(h('div', { style: { marginTop: '10px' } }, h('h3', null, 'Last generation'), kv({ Status: statusChip(gen.status), Engine: `${gen.engine_id}`, Device: gen.device || '—', Inference: gen.execution_time_s != null ? fmt.dur(gen.execution_time_s) : '—', 'Cache': gen.reused_from ? 'reused (no GPU time)' : 'fresh run' })));
   return c;
 }

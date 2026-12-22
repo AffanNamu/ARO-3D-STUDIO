@@ -159,6 +159,25 @@ class ProcessingService:
                 symmetric=bool(params.get("symmetric", False)),
             )
             return new, rep, Stage.PROCESSED, f"Textures baked at {params.get('resolution', 1024)}px"
+        if action == "transfer":
+            from aro_studio.textures.pipeline import transfer_scene_textures
+
+            rep = transfer_scene_textures(
+                new, int(params["target_faces"]), max_share=float(params.get("max_share", 0.008))
+            )
+            return new, rep, Stage.OPTIMIZED, "Textures moved onto a lighter mesh"
+        if action == "decals":
+            from aro_studio.textures.decals import DecalSpot, apply_decals
+
+            try:
+                spots = [DecalSpot.from_dict(d) for d in params.get("spots") or []]
+                rep = apply_decals(new, spots, alpha_mode=str(params.get("alpha_mode", "MASK")))
+            except (KeyError, TypeError, ValueError, OSError) as e:
+                raise InvalidInputError(
+                    f"A marked spot could not be used: {e}",
+                    recommended_action="Give each spot a name, centre, normal, width_m and height_m, and a PNG picture if it should get one.",
+                ) from e
+            return new, rep, Stage.PROCESSED, f"{len(spots)} marked spot(s) cleaned and pictured"
         if action == "project_reference":
             return self._project_reference(new, params)
         if action == "resize":
@@ -179,7 +198,9 @@ class ProcessingService:
                 Stage.OPTIMIZED,
                 "Textures compressed",
             )
-        raise InvalidInputError("textures.action must be bake, project_reference, resize or compress.")
+        raise InvalidInputError(
+            "textures.action must be bake, transfer, decals, project_reference, resize or compress."
+        )
 
     @staticmethod
     def _views(params: dict) -> list | None:
@@ -267,6 +288,6 @@ def _brief(rep: dict) -> dict:
     details = {
         s["op"]: {k: v for k, v in s.items() if k != "params"}
         for s in rep.get("steps", [])
-        if s["op"] in ("align_yaw", "fit_dimensions", "smooth", "remove_ground")
+        if s["op"] in ("align_yaw", "fit_dimensions", "smooth", "remove_ground", "mesh_doctor", "simplify_keep_uv")
     }
     return out | ({"step_details": details} if details else {})

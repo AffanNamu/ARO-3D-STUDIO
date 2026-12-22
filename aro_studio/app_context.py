@@ -111,6 +111,7 @@ def build_context(
         timeout_s=3 * s.job_timeout_s,  # three stages share one budget
     )
     jobs.register("cleanup", _cleanup_handler(layout, db), heavy=False)
+    jobs.register("render", _render_handler(assets, exports, layout), heavy=True)
     if start_workers:
         jobs.start()
     return StudioContext(
@@ -186,6 +187,7 @@ def _auto_process_handler(
         opts = AIPipelineOptions(
             up=ctx.params.get("up") or default_up_axis(provenance),
             forward=ctx.params.get("forward"),
+            forward_hint=getattr(provenance, "photo_end", None),
             length_m=float(ctx.params.get("length_m", 1.0)),
             length_supplied=bool(ctx.params.get("length_supplied", False)),
             width_m=float(ctx.params["width_m"]) if ctx.params.get("width_m") is not None else None,
@@ -198,6 +200,8 @@ def _auto_process_handler(
             target_triangles=int(ctx.params.get("target_triangles", 24_000)),
             texture_resolution=int(ctx.params.get("texture_resolution", 1024)),
             lod=bool(ctx.params.get("lod", True)),
+            keep_engine_texture=bool(ctx.params.get("keep_engine_texture", True)),
+            explicit_settings=frozenset(k for k in ("target_triangles", "texture_resolution") if k in ctx.params),
             tri_budget=settings.tri_budget_lod0,
             reference=_reference_cutout(assets, sources, raw_version_id, provenance),
         )
@@ -228,6 +232,7 @@ def _auto_process_handler(
             "validation": report["validation"],
             "needs_human": report["needs_human"],
             "steps": report["steps"],
+            "category_profile": report.get("category_profile", {}),
         }
         ctx.annotate(auto_pipeline=summary)
         if not report["ok"]:
@@ -244,6 +249,26 @@ def _auto_process_handler(
         status = report.get("validation") or {}
         ctx.progress(0.99, f"Preparation complete · validation: {status.get('status', 'NEEDS_REVIEW')}")
         return report
+
+    return run
+
+
+def _render_handler(assets: AssetService, exports: ExportService, layout: StorageLayout):
+    """Final-quality renders (Blender Cycles on the CPU) of one version; see ``rendering``."""
+
+    def run(ctx) -> dict[str, Any]:
+        from aro_studio import rendering
+
+        vid = ctx.params["version_id"]
+        q, views, size = rendering.check_request("final", ctx.params.get("views"), ctx.params.get("size"))
+        samples = int(ctx.params.get("samples") or q.samples)
+        scene = assets.load_scene(vid)
+        ctx.progress(0.05, f"Rendering {len(views)} view(s) with Blender Cycles")
+        res = rendering.render_final(
+            scene, layout.root / "cache" / "renders" / vid, exports.blender, views=views, size=size, samples=samples
+        )
+        res["images"] = [{**i, "url": f"/api/versions/{vid}/render/final/{i['view']}.png"} for i in res["images"]]
+        return res
 
     return run
 

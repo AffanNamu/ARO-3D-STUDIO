@@ -154,6 +154,43 @@ def verify_glb(data: bytes, scene: Scene | None = None, *, expect_lods: bool = T
                 tot == scene.triangle_count,
                 f"exported {tot} vs scene {scene.triangle_count}",
             )
+        # size and placement (engineering spec 12: dimensions and orientation survive the round trip): the LOD0 geometry, placed by
+        # the node hierarchy as an independent loader (trimesh) places it, against the scene's own bounds
+        try:
+            import trimesh as _tm
+
+            ts = _tm.load(io.BytesIO(data), file_type="glb", force="scene")
+            if not isinstance(ts, _tm.Scene):  # force="scene" returns a Scene; this narrows the type
+                raise TypeError(f"expected a scene, got {type(ts).__name__}")
+            pts = []
+            for node in ts.graph.nodes_geometry:
+                nm = str(node)
+                if nm.startswith("COL_") or ("_LOD" in nm and not nm.endswith("_LOD0")):
+                    continue
+                tf, gname = ts.graph[node]
+                geom = ts.geometry[gname]
+                if len(getattr(geom, "vertices", [])):
+                    pts.append(_tm.transform_points(np.asarray(geom.vertices), tf))
+            ms = [m for m in scene.meshes.values() if len(m.vertices)]
+            if pts and ms:
+                allp = np.vstack(pts)
+                lo, hi = allp.min(axis=0), allp.max(axis=0)
+                slo = np.min([m.bounds[0] for m in ms], axis=0)
+                shi = np.max([m.bounds[1] for m in ms], axis=0)
+                ok = bool(np.allclose(lo, slo, atol=2e-3) and np.allclose(hi, shi, atol=2e-3))
+                add(
+                    "geometry.size_and_placement",
+                    ok,
+                    f"exported size {np.round(hi - lo, 3).tolist()} m vs scene {np.round(shi - slo, 3).tolist()} m",
+                    exported_bounds=[np.round(lo, 4).tolist(), np.round(hi, 4).tolist()],
+                    scene_bounds=[np.round(slo, 4).tolist(), np.round(shi, 4).tolist()],
+                )
+        except Exception as e:  # noqa: BLE001
+            add(
+                "geometry.size_and_placement",
+                False,
+                f"could not re-place the exported geometry: {type(e).__name__}: {e}",
+            )
         mat_names = {m.name for m in (gl.materials or [])}
         used = {p.material for p in man.parts if p.material}
         add(

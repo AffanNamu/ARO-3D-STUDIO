@@ -344,3 +344,23 @@ def test_the_licence_gate_still_applies_to_remote_engines(worker, tmp_path):
         assert r.status_code >= 400 and "licence" in r.text.lower()
     finally:
         ctx.close()
+
+
+def test_trellis2_worker_blocks_nvdiffrast_so_the_research_only_licence_is_never_used():
+    import sys
+
+    from aro_worker.engines.trellis2 import block_nvdiffrast
+
+    saved = {k: sys.modules.get(k) for k in ("nvdiffrast", "nvdiffrast.torch")}
+    try:
+        block_nvdiffrast()
+        import nvdiffrast.torch as dr  # upstream modules import it at the top: that must keep working
+
+        with pytest.raises(RuntimeError, match="research/evaluation-only"):
+            dr.RasterizeCudaContext()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
