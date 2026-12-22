@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import trimesh
 
 from aro_studio.core.errors import InvalidInputError
@@ -228,3 +230,110 @@ def unity_texture_settings(scene: Scene) -> list[dict]:
             }
         )
     return out
+
+
+def _material_images(scene: Scene, mat) -> tuple[dict, dict, list[str]]:
+    """A material's maps as arrays by channel (colour RGBA, the rest single-channel), their definitions, and the channels that cannot
+    be moved onto another UV layout (a tangent-space normal map: its frame belongs to the old layout)."""
+    import numpy as np
+
+    images: dict[str, np.ndarray] = {}
+    meta: dict[str, TextureDef] = {}
+    dropped: list[str] = []
+    for channel, tex_name in mat.textures.items():
+        t = scene.manifest.texture(tex_name)
+        if t is None:
+            continue
+        if channel == "normal":
+            dropped.append(tex_name)
+            continue
+        im = tp.open_image(scene.texture_data[t.file])
+        images[channel] = np.asarray(im.convert("RGBA" if channel in ("base_color", "emission") else "L"))
+        meta[channel] = t
+    return images, meta, dropped
+
+
+def _save_maps(scene: Scene, maps: dict, meta: dict, prefix: str) -> dict[str, str]:
+    import io
+
+    from PIL import Image
+
+    names: dict[str, str] = {}
+    for channel, arr in maps.items():
+        arr = arr[..., 0] if arr.shape[-1] == 1 else arr
+        buf = io.BytesIO()
+        Image.fromarray(arr).save(buf, "PNG", optimize=True)
+        names[channel] = _set_texture(
+            scene, f"{prefix}_{channel}", buf.getvalue(), channel, meta[channel].colorspace
+        ).name
+    return names
+
+
+def _drop_unused_textures(scene: Scene) -> None:
+    used = {n for m in scene.manifest.materials for n in m.textures.values()}
+    for t in [t for t in scene.manifest.textures if t.name not in used]:
+        scene.texture_data.pop(t.file, None)
+        scene.manifest.textures.remove(t)
+
+
+def lod_with_moved_maps(scene: Scene, part_name: str, target_faces: int, level: int) -> tuple[Any, str | None, dict]:
+    """A lighter copy of LOD0 part ``part_name`` for LOD ``level`` when its UV layout is too split up to cut while keeping UVs: the shape
+    is cut (``textures.transfer.cut_shape``), unwrapped afresh, and the part's maps are moved onto it at a smaller size (halved per
+    level, at least 256 px) under a material of its own (``<part>_<material>_LOD<level>``). Returns (mesh, material name, report)."""
+    from aro_studio.textures.transfer import cut_shape, transfer_maps, unwrap
+
+    mesh = scene.meshes[part_name]
+    part = next(p for p in scene.manifest.parts if p.name == part_name)
+    mat = scene.manifest.material(part.material)
+    if mat is None or not mat.textures:
+        raise ValueError("the part has no textured material")
+    images, meta, _ = _material_images(scene, mat)
+    if not images:
+        raise ValueError("the part's material has no maps that can be moved")
+    shape, cut = cut_shape(mesh, target_faces, max_share=0.02)
+    new = unwrap(shape)
+    size = max(256, max(t.width for t in meta.values()) >> level)
+    maps, stats = transfer_maps(mesh, new, size, images=images)
+    name = f"{part_name}_{mat.name}_LOD{level}"  # per part: two parts may share the LOD0 material
+    old = scene.manifest.material(name)
+    if old is not None:
+        scene.manifest.materials.remove(old)
+    lod_mat = mat.model_copy(deep=True)
+    lod_mat.name = name
+    lod_mat.textures = _save_maps(scene, maps, meta, f"{part_name}_LOD{level}")
+    scene.manifest.materials.append(lod_mat)
+    return new, name, {"cut": cut, "bake": stats, "texture_px": size}
+
+
+def transfer_scene_textures(scene: Scene, target_faces: int, *, max_share: float = 0.008) -> dict:
+    """For each textured LOD0 part: cut its shape (never merging thin walls), give it a fresh UV layout and move its own maps onto it
+    (``textures.transfer``). For an engine model whose UV atlas is too fragmented to cut while keeping UVs. A tangent-space normal map
+    cannot be moved this way (its frame belongs to the old layout): it is dropped and reported. LODs must be generated afterwards."""
+    from aro_studio.textures.transfer import cut_shape, transfer_maps, unwrap
+
+    total = sum(len(m.faces) for m in scene.meshes.values()) or 1
+    report: dict = {"parts": {}, "dropped_maps": []}
+    for part in scene.manifest.parts:
+        mesh = scene.meshes.get(part.name)
+        mat = scene.manifest.material(part.material)
+        if mesh is None or mat is None or not mat.textures or getattr(mesh.visual, "uv", None) is None:
+            continue
+        images, meta, dropped = _material_images(scene, mat)
+        report["dropped_maps"] += [f"{part.name}: {n}" for n in dropped]
+        if not images:
+            continue
+        share = max(64, int(target_faces * len(mesh.faces) / total))
+        shape, cut = cut_shape(mesh, share, max_share=max_share)
+        new = unwrap(shape)
+        size = max(t.width for t in meta.values())
+        maps, stats = transfer_maps(mesh, new, size, images=images)
+        mat.textures = _save_maps(scene, maps, meta, f"{part.name}_moved")
+        _drop_unused_textures(scene)
+        scene.meshes[part.name] = new
+        report["parts"][part.name] = {
+            "faces_before": len(mesh.faces),
+            "faces_after": len(new.faces),
+            "cut": cut,
+            "bake": stats,
+        }
+    return report

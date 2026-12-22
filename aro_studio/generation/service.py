@@ -78,6 +78,23 @@ class GenerationService:
             log.warning("up-axis detection failed for engine %s", engine_id, exc_info=True)
             return None, None
 
+    @staticmethod
+    def _detect_photo_end(mesh: Any, cutout: Any, up: str | None) -> tuple[str | None, dict | None]:
+        """Which end of the model the photo shows, by comparing the model's own colours with the photo from both ends. Never fatal:
+        without colours or a clear winner the front stays a guess."""
+        if cutout is None:
+            return None, None
+        try:
+            from aro_studio.quality.fidelity import detect_camera_end
+
+            det = detect_camera_end(mesh, np.asarray(cutout.convert("RGBA")), up or "+Y")
+        except Exception:  # noqa: BLE001 - a failed detection must not lose a real reconstruction
+            log.warning("photo-end detection failed", exc_info=True)
+            return None, None
+        if det is None:
+            return None, None
+        return (str(det["camera_end"]) if det["confident"] else None), det
+
     def engine_status(self) -> list[dict]:
         device = resolve_device(self.s.device)
         out = []
@@ -319,6 +336,9 @@ class GenerationService:
             )
         out_hash = sha256_file(out.raw_file)
         native_up, up_detection = self._detect_up(engine.info.id, mesh, pre.rgba)
+        photo_end, end_detection = self._detect_photo_end(
+            mesh, pre.rgba, native_up or ("+Z" if engine.info.id == "triposr" else "+Y")
+        )
         prov = Provenance(
             source="ai_reconstruction",
             engine_id=engine.info.id,
@@ -326,6 +346,7 @@ class GenerationService:
             generation_id=gid,
             input_image_sha256=image_sha,
             native_up=native_up,
+            photo_end=photo_end,
             note=f"{engine.info.name} single-image reconstruction on {out.device}; raw native coordinate frame.",
         )
         scene = scene_from_mesh(mesh, asset["name"], asset["category"], prov)
@@ -340,6 +361,7 @@ class GenerationService:
             "preprocess_steps": pre.steps,
             "engine_details": out.details,
             "up_axis_detection": up_detection,
+            "photo_end_detection": end_detection,
         }
         v = self.assets.add_version(
             asset["asset_id"],

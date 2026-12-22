@@ -187,6 +187,7 @@ def _auto_process_handler(
         opts = AIPipelineOptions(
             up=ctx.params.get("up") or default_up_axis(provenance),
             forward=ctx.params.get("forward"),
+            forward_hint=getattr(provenance, "photo_end", None),
             length_m=float(ctx.params.get("length_m", 1.0)),
             length_supplied=bool(ctx.params.get("length_supplied", False)),
             width_m=float(ctx.params["width_m"]) if ctx.params.get("width_m") is not None else None,

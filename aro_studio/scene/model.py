@@ -238,6 +238,9 @@ class Provenance(_M):
     generation_id: str | None = None
     input_image_sha256: str | None = None
     native_up: str | None = None  # the raw mesh's up axis (+Y, -Z, ...), when it was detected rather than assumed
+    photo_end: str | None = (
+        None  # native axis of the end the reference photo shows (fidelity.detect_camera_end), when it was clear
+    )
     note: str = ""
 
 

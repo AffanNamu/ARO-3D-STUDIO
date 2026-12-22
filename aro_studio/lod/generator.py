@@ -11,9 +11,10 @@ from aro_studio.core.errors import InvalidInputError
 from aro_studio.core.tm import as_mesh
 from aro_studio.geometry import ops
 from aro_studio.geometry.simplify_uv import available as simplify_available
-from aro_studio.geometry.simplify_uv import has_uv, simplify_keep_uv
+from aro_studio.geometry.simplify_uv import has_uv, simplify_keep_uv, surface_defects
 from aro_studio.scene.model import LodDef, PartDef
 from aro_studio.scene.store import Scene
+from aro_studio.textures.transfer import uv_chart_crossings
 
 # Parts driven by animation must stay separate nodes so they can still rotate/steer at every LOD.
 ANIMATED_ROLES = {"wheel", "wheel_detail", "tire", "door", "mirror", "wiper"}
@@ -98,6 +99,15 @@ def generate_lods(scene: Scene, config: LodConfig | None = None, *, is_vehicle: 
     config.validate_monotonic()
     base_tris = scene.triangle_count
     scene.lod_meshes, man.lods = {}, []
+    # materials an earlier run made for its own levels (see lod_with_moved_maps) belong to the levels being replaced
+    lod_mats = [mat for mat in man.materials if any(mat.name.endswith(f"_LOD{lv.level}") for lv in config.levels)]
+    if lod_mats:
+        for old_mat in lod_mats:
+            man.materials.remove(old_mat)
+        used = {n for mat in man.materials for n in mat.textures.values()}
+        for t in [t for t in man.textures if t.name not in used]:
+            scene.texture_data.pop(t.file, None)
+            man.textures.remove(t)
     results: list[LodResult] = []
     for lv in sorted(config.levels, key=lambda x: x.level):
         meshes: dict[str, trimesh.Trimesh] = {}
@@ -112,9 +122,33 @@ def generate_lods(scene: Scene, config: LodConfig | None = None, *, is_vehicle: 
                 continue
             m = scene.meshes[p.name]
             target = max(lv.min_faces_per_part, int(len(m.faces) * lv.ratio))
+            part_copy = p.model_copy(deep=True)
             if len(m.faces) > target and has_uv(m) and simplify_available():
                 # a textured part (an engine's finished model): cut it keeping the UVs, so every LOD shows the same texture maps
                 dm, _ = simplify_keep_uv(m, target_faces=target)
+                if scene.manifest.material(p.material) is not None and (
+                    len(dm.faces) > target * 1.5
+                    or uv_chart_crossings(m, dm) > max(20, len(dm.faces) // 500)
+                    or surface_defects(dm)["non_manifold_edges"]
+                    > surface_defects(m)["non_manifold_edges"] + max(10, len(dm.faces) // 1000)
+                ):
+                    # its UV layout is split into so many small charts that a UV-keeping cut stalls (a fresh xatlas layout of an
+                    # engine's 24k-triangle keke: 5,221 charts, every LOD stuck at 16.5k), or the cut joined corners of different
+                    # charts (texture from elsewhere on those triangles), or it merged the two walls of thin parts (edges shared
+                    # by 3+ triangles, which mesh checkers report): cut the shape and move the maps onto it, at a smaller size,
+                    # under a material of its own
+                    try:
+                        from aro_studio.textures.pipeline import lod_with_moved_maps
+
+                        dm, part_copy.material, _rep = lod_with_moved_maps(scene, p.name, target, lv.level)
+                        notes.append(
+                            f"{p.name}: shape cut to {len(dm.faces):,} triangles and its maps moved onto it at "
+                            f"{_rep['texture_px']} px (its UV layout was too split up to cut keeping UVs)"
+                        )
+                    except Exception as e:  # noqa: BLE001 - the UV-keeping cut above is still a valid, if heavier, level
+                        notes.append(
+                            f"{p.name}: moving the maps onto a lighter shape failed ({e}); kept the UV-keeping cut"
+                        )
             elif len(m.faces) > target:
                 # a staged ladder pinches the surface less than one big step; what is still pinched is repaired (judged on the
                 # position-welded topology, so UV seams and texture coordinates are untouched)
@@ -126,10 +160,10 @@ def generate_lods(scene: Scene, config: LodConfig | None = None, *, is_vehicle: 
             else:
                 dm = m.copy()
             if lv.merge_static_by_material and p.component not in ANIMATED_ROLES:
-                merge_groups.setdefault(p.material or "unassigned", []).append(dm)
+                merge_groups.setdefault(part_copy.material or "unassigned", []).append(dm)
                 continue
             meshes[p.name] = dm
-            parts.append(p.model_copy(deep=True))
+            parts.append(part_copy)
         for mat, group in merge_groups.items():
             name = f"Merged_{mat}"
             merged = as_mesh(trimesh.util.concatenate(group)) if len(group) > 1 else group[0]

@@ -24,6 +24,9 @@ class AIPipelineOptions:
     forward: str | None = (
         None  # source axis that is the vehicle's front; None → longest horizontal axis, sign UNCONFIRMED
     )
+    forward_hint: str | None = (
+        None  # the end the reference photo shows (detected at generation time): taken as the front
+    )
     length_m: float = 6.5  # real-world length along the forward axis
     length_supplied: bool = False  # True only when a person gave the real size; otherwise the size is an ASSUMPTION
     width_m: float | None = (
@@ -151,6 +154,13 @@ def choose_axes(extents: np.ndarray, opts: AIPipelineOptions) -> tuple[str, str,
     up_i = names.index(up[1])
     horizontal = [i for i in range(3) if i != up_i]
     fwd_i = max(horizontal, key=lambda i: extents[i])
+    hint = opts.forward_hint
+    if hint and len(hint) == 2 and hint[1] == names[fwd_i] and hint[0] in "+-":
+        notes.append(
+            f"front taken as the end the photo shows ({hint}, found by comparing the model's colours with the photo from both "
+            "ends): if the photo shows the BACK of the object, re-run with --forward set the other way"
+        )
+        return up, hint, notes
     fwd = "+" + names[fwd_i]
     notes.append(
         f"forward axis guessed as the longest horizontal extent ({fwd}); WHICH END IS THE FRONT cannot be determined automatically - review the 6-view renders and re-run with --forward if reversed"
@@ -260,12 +270,13 @@ def run_ai_pipeline(
         if progress:
             progress(min(0.98, 0.03 + 0.92 * completed_steps / total_steps), message)
 
-    def run(name: str, op: str, params: dict[str, Any]) -> bool:
+    def run(name: str, op: str, params: dict[str, Any], source: str | None = None) -> bool:
+        """Run one operation on the current version (or on ``source``, an earlier one); a success becomes the current version."""
         nonlocal cur
         announce(name)
         t = time.perf_counter()
         try:
-            r = processing.run(op, cur, params)
+            r = processing.run(op, source or cur, params)
         except StudioError as e:
             steps.append(StepRecord(name, "FAIL", time.perf_counter() - t, None, {"error": e.to_dict()}))
             advance(f"{name} failed")
@@ -690,7 +701,7 @@ def _keep_textured_model(
     assets,
     opts: AIPipelineOptions,
     cur: str,
-    run: Callable[[str, str, dict[str, Any]], bool],
+    run: Callable[..., bool],
     steps: list[StepRecord],
     needs_human: list[str],
 ) -> str:
@@ -739,7 +750,41 @@ def _keep_textured_model(
                 f"the full mesh was kept ({tris:,} triangles) so it looks as made"
             )
         else:
-            cur = rec.version_id or cur
+            cut_id = rec.version_id or cur
+            crossings = _uv_chart_crossings(assets.load_scene(start), assets.load_scene(cut_id))
+            if crossings > max(20, after // 500):
+                # the atlas is too fragmented to cut while keeping UVs (TRELLIS.2's xatlas layout: 13,627 charts on the Dec 22 keke,
+                # 1,347 of 40,000 triangles took texture from elsewhere): cut the shape instead and move the model's own maps onto it
+                rec.status = "SKIPPED"
+                rec.detail["reverted"] = (
+                    f"{crossings} triangles joined corners from different UV charts (wrong texture on them)"
+                )
+                if run(
+                    "textures: move the model's own maps onto a lighter mesh (its UV atlas is too fragmented to cut)",
+                    "textures",
+                    {"action": "transfer", "target_faces": opts.target_triangles},
+                    source=start,  # from the engine's own mesh, not the cut just refused
+                ):
+                    trec = steps[-1]
+                    tparts = ((trec.detail.get("report") or {}).get("parts")) or {}
+                    after = sum(int(p.get("faces_after", 0)) for p in tparts.values()) or after
+                    cur = trec.version_id or cur
+                    needs_human.append(
+                        f"the engine's UV atlas was too fragmented to cut keeping its UVs ({crossings} triangles would show texture "
+                        f"from elsewhere): its shape was cut from {tris:,} to {after:,} triangles without merging thin walls, and its "
+                        "own maps were moved onto it texel by texel (no photo)"
+                    )
+                    if after > opts.target_triangles * 1.15:
+                        needs_human.append(
+                            f"kept {after:,} triangles, over the {opts.target_triangles:,} budget: cutting further would merge the two "
+                            "walls of thin parts or move the surface more than 0.8% of its size"
+                        )
+                    return _record_kept_maps(assets, cur, steps, needs_human, moved=True)
+                needs_human.append(
+                    "moving the maps failed (see the step detail): the full mesh was kept, so it looks as made"
+                )
+                return _record_kept_maps(assets, start, steps, needs_human)
+            cur = cut_id
             needs_human.append(
                 f"engine's mesh cut from {tris:,} to {after:,} triangles keeping its UVs (surface moved at most {dev:.2%} of its size "
                 "for 99% of points); its texture maps are untouched"
@@ -754,20 +799,35 @@ def _keep_textured_model(
         needs_human.append(
             "cutting the engine's mesh failed (see the step detail): the full mesh was kept, so it looks as made"
         )
+    return _record_kept_maps(assets, cur, steps, needs_human)
+
+
+def _uv_chart_crossings(before: Any, after: Any) -> int:
+    from aro_studio.geometry.simplify_uv import has_uv
+    from aro_studio.textures.transfer import uv_chart_crossings
+
+    total = 0
+    for name, m in after.meshes.items():
+        src = before.meshes.get(name)
+        if src is not None and has_uv(src) and has_uv(m):
+            total += uv_chart_crossings(src, m)
+    return total
+
+
+def _record_kept_maps(
+    assets: Any, cur: str, steps: list[StepRecord], needs_human: list[str], *, moved: bool = False
+) -> str:
     final = assets.load_scene(cur)
     maps = sorted({ch for m in final.manifest.materials for ch in m.textures})
     sizes = sorted({t.width for t in final.manifest.textures})
-    steps.append(
-        StepRecord(
-            "textures: keep the engine's own maps as made (no re-bake, no photo projection)",
-            "PASS",
-            0.0,
-            cur,
-            {"maps": maps, "sizes_px": sizes},
-        )
+    label = (
+        "textures: the engine's own maps, moved onto the lighter mesh (no photo projection)"
+        if moved
+        else "textures: keep the engine's own maps as made (no re-bake, no photo projection)"
     )
+    steps.append(StepRecord(label, "PASS", 0.0, cur, {"maps": maps, "sizes_px": sizes}))
     needs_human.append(
-        f"the engine's own texture maps were kept as made ({', '.join(maps) or 'none'}; {', '.join(map(str, sizes)) or '-'} px): "
-        "nothing was re-baked or projected from the photo"
+        f"the engine's own texture maps were {'moved' if moved else 'kept as made'} ({', '.join(maps) or 'none'}; "
+        f"{', '.join(map(str, sizes)) or '-'} px): nothing was projected from the photo"
     )
     return cur

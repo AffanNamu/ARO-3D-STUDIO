@@ -259,6 +259,126 @@ def detect_up_axis(
     }
 
 
+# -- which end faces the camera ----------------------------------------------------------------------------------------
+def _surface_colours(mesh: trimesh.Trimesh, n: int, seed: int = 0) -> tuple[np.ndarray, np.ndarray] | None:
+    """``n`` points spread evenly over the surface with their colour (base-colour texture or vertex colours); None without colours."""
+    rng = np.random.default_rng(seed)
+    area = np.asarray(mesh.area_faces, dtype=float)
+    if not len(area) or area.sum() <= 0:
+        return None
+    fi = rng.choice(len(area), n, p=area / area.sum())
+    r = rng.random((n, 2))
+    flip = r.sum(axis=1) > 1
+    r[flip] = 1 - r[flip]
+    bary = np.c_[1 - r.sum(axis=1), r][:, :, None]
+    corners = np.asarray(mesh.faces)[fi]
+    pts = (np.asarray(mesh.vertices, dtype=float)[corners] * bary).sum(axis=1)
+    visual = mesh.visual
+    if getattr(visual, "kind", None) == "texture" and getattr(visual, "uv", None) is not None:
+        from aro_studio.textures.transfer import _sample_bilinear, source_images
+
+        image = source_images(mesh).get("base_color")
+        if image is None:
+            return None
+        uv = (np.asarray(getattr(visual, "uv", None), dtype=np.float64)[corners] * bary).sum(axis=1)
+        return pts, _sample_bilinear(image, uv)[:, :3]
+    if getattr(visual, "kind", None) == "vertex":
+        vc = np.asarray(getattr(visual, "vertex_colors", None), dtype=np.float64)[:, :3]
+        return pts, (vc[corners] * bary).sum(axis=1)
+    return None
+
+
+def _colour_view(
+    pts: np.ndarray, cols: np.ndarray, az_deg: float, el_deg: float, size: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Orthographic colour picture of coloured surface points from (az, el): the nearest point wins each pixel."""
+    xy = pts @ _basis(az_deg, el_deg).T
+    az, el = math.radians(az_deg), math.radians(el_deg)
+    towards_camera = pts @ np.array([math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
+    lo, hi = xy.min(axis=0), xy.max(axis=0)
+    s = (size - 2) / max(float((hi - lo).max()), 1e-9)
+    w, h = int(math.ceil((hi - lo)[0] * s)) + 2, int(math.ceil((hi - lo)[1] * s)) + 2
+    ix = np.clip(((xy[:, 0] - lo[0]) * s + 1).astype(int), 0, w - 1)
+    iy = np.clip((h - 1) - ((xy[:, 1] - lo[1]) * s + 1).astype(int), 0, h - 1)
+    order = np.argsort(towards_camera)  # far first, so nearer points overwrite them
+    img, mask = np.zeros((h, w, 3)), np.zeros((h, w), bool)
+    img[iy[order], ix[order]] = cols[order]
+    mask[iy[order], ix[order]] = True
+    return img, mask
+
+
+def _cropped(img: np.ndarray, mask: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
+    ys, xs = np.where(mask)
+    sl = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    im = Image.fromarray(np.clip(img[sl], 0, 255).astype(np.uint8)).resize((size, size), Image.Resampling.BOX)
+    mm = Image.fromarray((mask[sl] * 255).astype(np.uint8)).resize((size, size), Image.Resampling.BOX)
+    return np.asarray(im, dtype=float), np.asarray(mm) > 200
+
+
+def _brightness_match(a: np.ndarray, am: np.ndarray, b: np.ndarray, bm: np.ndarray) -> float:
+    """Correlation of the light and dark pattern of two pictures where both show the object (1 = same pattern)."""
+    both = am & bm
+    if both.sum() < 20:
+        return 0.0
+    la, lb = a.mean(axis=2)[both], b.mean(axis=2)[both]
+    za, zb = (la - la.mean()) / (la.std() + 1e-6), (lb - lb.mean()) / (lb.std() + 1e-6)
+    return float((za * zb).mean())
+
+
+def detect_camera_end(
+    mesh: trimesh.Trimesh,
+    reference_rgba: np.ndarray,
+    up: str = "+Y",
+    *,
+    margin: float = 0.12,
+    points: int = 200_000,
+) -> dict[str, Any] | None:
+    """Which end of the model's long horizontal axis the photo's camera looks at, as a native axis (``-Z``, ``+X``...).
+
+    A side-on outline cannot tell the two ends apart (from the opposite three-quarter view a left-right symmetric object casts the
+    same outline), so the best camera is found on each side and the model's own COLOURS are compared with the photo there: the
+    windscreen and lamps of the front, or the open back, show as a different light and dark pattern. Needs a coloured model; None
+    without colours. ``confident`` is False when the two sides match the photo about equally well.
+    """
+    sampled = _surface_colours(mesh, points)
+    if sampled is None:
+        return None
+    rot = _UP_TO_Y.get(up, np.eye(3))
+    pts = sampled[0] @ rot.T
+    v0, f0 = _search_mesh(mesh, 8_000)
+    upright = trimesh.Trimesh(v0 @ rot.T, f0, process=False)
+    ext = pts.max(axis=0) - pts.min(axis=0)
+    long_i = 0 if ext[0] > ext[2] else 2
+    ref_mask = reference_rgba[..., 3] > 127
+    if not ref_mask.any():
+        return None
+    ref, ref_m = _cropped(reference_rgba[..., :3].astype(float), ref_mask, 48)
+    scores: dict[str, float] = {}
+    views: dict[str, tuple[float, float, float]] = {}
+    for sign in (1.0, -1.0):
+        # azimuth 0 looks at +Z, azimuth 90 at +X: cameras on the ``sign`` side of the long axis
+        centre = (0.0 if sign > 0 else 180.0) if long_i == 2 else (90.0 if sign > 0 else 270.0)
+        bv = best_view(upright, ref_mask, azimuths=np.arange(centre - 80, centre + 80.1, 10) % 360, size=128)
+        img, m = _colour_view(pts, sampled[1], bv.azimuth_deg, bv.elevation_deg, 192)
+        rendered, rendered_m = _cropped(img, m, 48)
+        vec = np.zeros(3)
+        vec[long_i] = sign
+        native = rot.T @ vec  # back into the mesh's own frame
+        k = int(np.argmax(np.abs(native)))
+        axis = ("+" if native[k] > 0 else "-") + "XYZ"[k]
+        scores[axis] = round(_brightness_match(rendered, rendered_m, ref, ref_m), 4)
+        views[axis] = (round(bv.azimuth_deg, 1), round(bv.elevation_deg, 1), round(bv.iou, 4))
+    order = sorted(scores, key=lambda a: -scores[a])
+    lead = scores[order[0]] - scores[order[1]]
+    return {
+        "camera_end": order[0],
+        "scores": scores,
+        "views": views,
+        "lead": round(lead, 4),
+        "confident": lead >= margin,
+    }
+
+
 # -- proportions -------------------------------------------------------------------------------------------------------
 def proportion_check(extents_xyz: tuple[float, float, float], category: str) -> dict[str, Any]:
     """Ratios in the canonical frame (X width, Y height, Z length) against the heuristic band of the vehicle class."""

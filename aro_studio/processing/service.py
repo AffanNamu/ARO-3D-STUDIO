@@ -159,6 +159,13 @@ class ProcessingService:
                 symmetric=bool(params.get("symmetric", False)),
             )
             return new, rep, Stage.PROCESSED, f"Textures baked at {params.get('resolution', 1024)}px"
+        if action == "transfer":
+            from aro_studio.textures.pipeline import transfer_scene_textures
+
+            rep = transfer_scene_textures(
+                new, int(params["target_faces"]), max_share=float(params.get("max_share", 0.008))
+            )
+            return new, rep, Stage.OPTIMIZED, "Textures moved onto a lighter mesh"
         if action == "project_reference":
             return self._project_reference(new, params)
         if action == "resize":
