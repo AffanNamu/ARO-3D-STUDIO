@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import mimetypes
 import time
@@ -35,6 +34,7 @@ from aro_studio.api.schemas import (
 from aro_studio.app_context import StudioContext, build_context
 from aro_studio.assets import taxonomy
 from aro_studio.assets.importer import import_mesh_bytes
+from aro_studio.config import get_settings
 from aro_studio.core.enums import JobState, Stage
 from aro_studio.core.errors import (
     EngineUnavailableError,
@@ -42,7 +42,6 @@ from aro_studio.core.errors import (
     NotFoundError,
     RateLimitedError,
     StudioError,
-    UnauthorizedError,
     explain_exception,
 )
 from aro_studio.core.ids import require_id
@@ -55,6 +54,7 @@ from aro_studio.observability.resources import cgroup_memory_limit_mb, snapshot
 from aro_studio.processing.ai_pipeline import default_up_axis
 from aro_studio.processing.service import OPERATIONS
 from aro_studio.scene.model import Provenance
+from aro_studio.security.access import is_open_path, route_path, startup_warnings
 from aro_studio.security.filenames import sanitize_filename, slugify
 from aro_studio.vehicles.keke import KekeParams, build_keke, colours_from_photo
 from aro_studio.vehicles.titan480 import build_titan480
@@ -101,6 +101,8 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        for warning in startup_warnings(ctx.settings if ctx else get_settings()):
+            log.warning(warning)
         yield
         if "ctx" in holder and ctx is None:  # we built it, so we close it (worker threads, model, database)
             holder["ctx"].close()
@@ -124,22 +126,12 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
     # -- middleware -----------------------------------------------------------------------------
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        path = request.url.path
+        path = route_path(request.scope)
         t0 = time.perf_counter()
         try:
-            if path.startswith("/api") and path not in ("/api/health", "/api/docs", "/api/openapi.json"):
+            if not is_open_path(path):
                 c = get_ctx()
-                token = c.settings.access_token
-                client = request.client.host if request.client else "unknown"
-                if token is not None:
-                    supplied = request.headers.get("authorization", "")
-                    supplied = supplied[7:] if supplied.lower().startswith("bearer ") else ""
-                    if not hmac.compare_digest(supplied.encode(), token.get_secret_value().encode()):
-                        raise UnauthorizedError(
-                            "A valid access token is required.",
-                            recommended_action="Open Settings and enter the access token.",
-                        )
-                    client = "token"
+                client = c.access.check(request.scope)
                 if not (
                     request.method == "GET" and path.startswith("/api/jobs")
                 ):  # job polling is a cheap read; never throttle progress UIs

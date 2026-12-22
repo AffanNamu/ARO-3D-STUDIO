@@ -1,8 +1,10 @@
-// Thin fetch wrapper. The access token (if the deployment sets one) lives in sessionStorage only.
+// Thin fetch wrapper. The password (if the deployment sets one) lives in this tab's sessionStorage only, or just in memory where the
+// browser refuses storage (a Studio shown inside another site's frame).
 const TOKEN_KEY = 'aro.token';
+let inMemory = '';
 export const token = {
-  get() { try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } },
-  set(v) { try { v ? sessionStorage.setItem(TOKEN_KEY, v) : sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage unavailable */ } },
+  get() { try { return sessionStorage.getItem(TOKEN_KEY) || inMemory; } catch { return inMemory; } },
+  set(v) { inMemory = v; try { v ? sessionStorage.setItem(TOKEN_KEY, v) : sessionStorage.removeItem(TOKEN_KEY); } catch { /* memory only */ } },
 };
 
 export class ApiError extends Error {
@@ -13,24 +15,32 @@ export class ApiError extends Error {
   }
 }
 
-let onUnauthorized = () => {};
-export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
+let onLocked = () => {};
+export const setLockedHandler = (fn) => { onLocked = fn; };
+
+// 401: a password is needed. 403 STUDIO_LOCKED: none has been set, so nobody outside the Studio's own computer gets in.
+function reportLock(error, used) {
+  if (error.status === 401) {
+    const kept = token.get();
+    if (kept && used !== kept) return error;   // a late answer to a request sent before the right password was typed
+    token.set('');   // stop repeating a wrong password: every try counts against the limit
+    onLocked('password');
+  } else if (error.code === 'STUDIO_LOCKED') onLocked('setup');
+  return error;
+}
 
 async function request(method, url, body, opts = {}) {
   const headers = { Accept: 'application/json' };
-  const t = token.get();
+  const t = opts.token ?? token.get();
   if (t) headers.Authorization = `Bearer ${t}`;
   let payload;
   if (body instanceof FormData) payload = body;
   else if (body !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   const res = await fetch(url, { method, headers, body: payload, signal: opts.signal });
-  if (opts.raw) { if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null)); return res; }
+  if (opts.raw) { if (!res.ok) throw reportLock(new ApiError(res.status, await res.json().catch(() => null)), t); return res; }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    if (res.status === 401) onUnauthorized();
-    throw new ApiError(res.status, data);
-  }
+  if (!res.ok) throw reportLock(new ApiError(res.status, data), t);
   return data;
 }
 
@@ -39,6 +49,11 @@ export const api = {
   post: (u, b, o) => request('POST', u, b ?? {}, o),
   patch: (u, b) => request('PATCH', u, b),
   del: (u) => request('DELETE', u),
+  // one request that tries a password without keeping it; throws ApiError when it is refused
+  checkToken(t) {
+    if (!/^[\x20-\x7e]+$/.test(t)) return Promise.reject(new Error('The password can only have plain letters, numbers and symbols.'));
+    return request('GET', '/api/system', undefined, { token: t });
+  },
   upload: (u, file, fields = {}) => { const f = new FormData(); f.append('file', file); for (const [k, v] of Object.entries(fields)) if (v != null) f.append(k, v); return request('POST', u, f); },
   async blob(u) { const r = await request('GET', u, undefined, { raw: true }); return r.blob(); },
   async buffer(u) { const r = await request('GET', u, undefined, { raw: true }); return r.arrayBuffer(); },

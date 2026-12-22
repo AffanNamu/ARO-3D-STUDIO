@@ -42,7 +42,7 @@ Errors are always `{"error": {"code", "message", "recommended_action", "details"
 * **Paths:** every filesystem path is built by `safe_join` (rejects absolute paths, `..`, NULs, symlink escapes); ids are regex-validated before use.
 * **Archives:** every member is validated before extraction (traversal, absolute, symlinks, encryption, member count, total size, compression ratio).
 * **No code execution from uploads:** `.npz` is loaded with `allow_pickle=False`; meshes are parsed by trimesh as data; no `eval`.
-* **Auth:** optional single shared Bearer token (`ARO_ACCESS_TOKEN`, constant-time compare). This is intentionally minimal — there are no user accounts yet.
+* **Auth:** one shared password sent as a Bearer token (`ARO_ACCESS_TOKEN`, constant-time compare, wrong guesses limited per address). Closed by default: with no password only a browser on the same computer gets in (`aro_studio/security/access.py`). There are no user accounts yet.
 * **Abuse limits:** sliding-window rate limits (general + heavy endpoints), job timeouts, resource preflight, disk/RAM checks.
 * **Headers:** CSP (`script-src 'self'`), `nosniff`, `no-referrer`, `frame-ancestors` for Hugging Face embedding, `no-store` on API responses.
 * **Secrets:** environment only; log redaction for bearer tokens, `hf_…` tokens and `password=`/`token=` pairs; the settings endpoint never returns secrets.

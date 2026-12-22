@@ -17,6 +17,13 @@ class RateLimiter:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
+    def retry_after(self, key: str) -> int | None:
+        """Seconds until ``key`` may try again, or None when it is not blocked. Counts nothing."""
+        now = self._clock()
+        with self._lock:
+            recent = [t for t in self._hits.get(key, ()) if now - t <= self.window]
+        return int(self.window - (now - recent[0])) + 1 if recent and len(recent) >= self.limit else None
+
     def check(self, key: str) -> None:
         now = self._clock()
         with self._lock:

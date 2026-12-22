@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,8 +13,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="ARO_", env_file=".env", extra="ignore")
 
     data_dir: Path = Field(default=Path("data"), description="Root of all persistent studio data")
-    # Access control. If set, every API call must carry `Authorization: Bearer <token>`.
+    # The Studio's password: every API call must carry `Authorization: Bearer <token>`. Without one, only a browser on this computer
+    # may use the Studio and everybody else is refused (aro_studio/security/access.py).
     access_token: SecretStr | None = None
+    password_attempts_per_minute: int = 10  # wrong passwords per address before that address has to wait
     cors_origins: list[str] = []
 
     # Uploads / security
@@ -51,6 +53,12 @@ class Settings(BaseSettings):
     # Budgets
     tri_budget_lod0: int = 150_000
     log_level: str = "INFO"
+
+    @field_validator("access_token")
+    @classmethod
+    def _blank_is_not_a_password(cls, v: SecretStr | None) -> SecretStr | None:
+        value = v.get_secret_value().strip() if v else ""
+        return SecretStr(value) if value else None
 
     @property
     def verified_licenses(self) -> set[str]:
