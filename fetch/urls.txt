@@ -1,0 +1,2 @@
+https://raw.githubusercontent.com/AffanNamu/ARO-3D-STUDIO/tmp-pod-fetch/fetch/dummy.enc
+https://www.python.org/ftp/python/3.12.8/Python-3.12.8.tar.xz
