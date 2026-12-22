@@ -28,6 +28,7 @@ async function route() {
   const [, key = 'dashboard', ...rest] = location.hash.replace(/^#/, '').split('/');
   const def = ROUTES.find((r) => r[0] === key) || ROUTES[0];
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === def[0]));
+  document.querySelector('#nav a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });   // on a phone the menu is a sideways row
   const view = $('#view');
   const ticket = ++routeTicket;   // views mount asynchronously: only the newest navigation may own the page
   current?.unmount?.();
