@@ -85,7 +85,8 @@ def test_page_and_health_check_load_without_a_password(no_password, with_passwor
 def test_locked_answer_tells_the_owner_what_to_do(no_password):
     r = visitor(no_password).post("/api/projects", json={"name": "stranger"})
     error = r.json()["error"]
-    assert r.status_code == 403 and error["code"] == "STUDIO_LOCKED" and "ARO_ACCESS_TOKEN" in error["recommended_action"]
+    assert (r.status_code, error["code"]) == (403, "STUDIO_LOCKED")
+    assert "ARO_ACCESS_TOKEN" in error["recommended_action"]
     assert no_password.projects.list() == []
 
 
@@ -153,10 +154,12 @@ def test_guessing_is_limited_per_address(tmp_path):
         c = visitor(ctx)
         for _ in range(20):  # opening the page is not a guess
             assert c.get("/api/projects").status_code == 401
-        assert [c.get("/api/projects", headers=bearer(f"guess-{i}")).status_code for i in range(5)] == [401] * 3 + [429] * 2
+        guesses = [c.get("/api/projects", headers=bearer(f"guess-{i}")).status_code for i in range(5)]
+        assert guesses == [401, 401, 401, 429, 429]
         r = c.get("/api/projects", headers=bearer(PASSWORD))
         assert r.status_code == 429 and 1 <= int(r.headers["Retry-After"]) <= 61
-        assert visitor(ctx, client=("198.51.100.9", 1)).get("/api/projects", headers=bearer(PASSWORD)).status_code == 200
+        somebody_else = visitor(ctx, client=("198.51.100.9", 1))
+        assert somebody_else.get("/api/projects", headers=bearer(PASSWORD)).status_code == 200
     finally:
         ctx.close()
 

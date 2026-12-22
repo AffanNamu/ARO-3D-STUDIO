@@ -136,5 +136,5 @@ def startup_warnings(settings: Settings) -> list[str]:
     if len(password) < SHORT_PASSWORD:
         out.append(f"ARO_ACCESS_TOKEN is shorter than {SHORT_PASSWORD} characters and easy to guess. Use a longer one.")
     if not password.isascii() or not password.isprintable():
-        out.append("ARO_ACCESS_TOKEN has characters that a browser cannot send. Use plain letters, numbers and symbols.")
+        out.append("ARO_ACCESS_TOKEN has characters a browser cannot send. Use plain letters, numbers and symbols.")
     return out

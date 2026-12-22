@@ -170,7 +170,7 @@ def main() -> int:
     else:
         s, j, _ = c.req("GET", "/api/projects")
         if s == 403 and (j.get("error") or {}).get("code") == "STUDIO_LOCKED":
-            print("The Studio is locked because it has no password. Set ARO_ACCESS_TOKEN there and pass it with --token.")
+            print("The Studio is locked: it has no password. Set ARO_ACCESS_TOKEN there and pass it with --token.")
             return 1
     s, sysinfo, _ = c.req("GET", "/api/system")
     check(
