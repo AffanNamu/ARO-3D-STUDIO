@@ -290,7 +290,8 @@ def lod_with_moved_maps(scene: Scene, part_name: str, target_faces: int, level: 
     images, meta, _ = _material_images(scene, mat)
     if not images:
         raise ValueError("the part's material has no maps that can be moved")
-    shape, cut = cut_shape(mesh, target_faces, max_share=0.02)
+    # a distant level may lose small parts, and finishes with a cut that can merge thin walls where Manifold stalls
+    shape, cut = cut_shape(mesh, target_faces, max_share=0.02, max_lost_share=1.0, finish_with_merge=True)
     new = unwrap(shape)
     size = max(256, max(t.width for t in meta.values()) >> level)
     maps, stats = transfer_maps(mesh, new, size, images=images)
@@ -309,7 +310,7 @@ def transfer_scene_textures(scene: Scene, target_faces: int, *, max_share: float
     """For each textured LOD0 part: cut its shape (never merging thin walls), give it a fresh UV layout and move its own maps onto it
     (``textures.transfer``). For an engine model whose UV atlas is too fragmented to cut while keeping UVs. A tangent-space normal map
     cannot be moved this way (its frame belongs to the old layout): it is dropped and reported. LODs must be generated afterwards."""
-    from aro_studio.textures.transfer import cut_shape, transfer_maps, unwrap
+    from aro_studio.textures.transfer import cut_shape, surface_lost_share, transfer_maps, unwrap
 
     total = sum(len(m.faces) for m in scene.meshes.values()) or 1
     report: dict = {"parts": {}, "dropped_maps": []}
@@ -333,6 +334,7 @@ def transfer_scene_textures(scene: Scene, target_faces: int, *, max_share: float
         report["parts"][part.name] = {
             "faces_before": len(mesh.faces),
             "faces_after": len(new.faces),
+            "lost_share": round(surface_lost_share(mesh, new), 5),
             "cut": cut,
             "bake": stats,
         }

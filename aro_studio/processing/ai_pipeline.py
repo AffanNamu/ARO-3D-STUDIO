@@ -776,8 +776,15 @@ def _keep_textured_model(
                     )
                     if after > opts.target_triangles * 1.15:
                         needs_human.append(
-                            f"kept {after:,} triangles, over the {opts.target_triangles:,} budget: cutting further would merge the two "
-                            "walls of thin parts or move the surface more than 0.8% of its size"
+                            f"kept {after:,} triangles, over the {opts.target_triangles:,} budget: cutting further would delete thin "
+                            "parts (a number plate, a bumper) or merge the two walls of thin panels; the smaller LOD levels carry the "
+                            "budget at a distance"
+                        )
+                    lost = max((float(p.get("lost_share", 0.0)) for p in tparts.values()), default=0.0)
+                    if lost > 0.001:
+                        needs_human.append(
+                            f"parts may be missing: {lost:.2%} of the engine's surface is more than 0.5% of the model's size away "
+                            "from the result; compare it with the raw model"
                         )
                     return _record_kept_maps(assets, cur, steps, needs_human, moved=True)
                 needs_human.append(

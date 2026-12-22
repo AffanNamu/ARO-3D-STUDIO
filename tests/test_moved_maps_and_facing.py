@@ -150,3 +150,47 @@ def test_the_closed_cut_reports_its_first_cut():
     assert len(f) <= 4_000 * 1.15
     assert rep["defects"]["non_manifold_edges"] == 0 and rep["defects"]["open_edges"] == 0
     assert "pre_cut" in rep and rep["steps"] <= 6
+
+
+def body_with_plate() -> trimesh.Trimesh:
+    """A closed body with a thin, separate plate in front of it (a number plate): the kind of part a cut deleted on Dec 22."""
+    body = trimesh.creation.icosphere(subdivisions=5)
+    body.apply_scale([1.0, 0.6, 2.0])
+    plate = trimesh.creation.box(extents=[0.4, 0.2, 0.012])
+    plate = plate.subdivide().subdivide().subdivide()
+    plate.apply_translation([0.0, 0.0, 2.08])
+    return trimesh.util.concatenate([body, plate])
+
+
+def _near(mesh: trimesh.Trimesh, point: list[float], radius: float) -> int:
+    return int((np.linalg.norm(np.asarray(mesh.vertices) - np.asarray(point), axis=1) < radius).sum())
+
+
+@needs_manifold
+def test_the_closed_cut_stops_before_it_deletes_a_thin_part():
+    m = body_with_plate()
+    v, f, rep = closed_cut.cut_closed_surface(m.vertices, m.faces, 300, max_share=0.05)
+    cut = trimesh.Trimesh(v, f, process=False)
+    assert _near(cut, [0.0, 0.0, 2.08], 0.15) > 0, "the plate was deleted"
+    assert rep["lost_share"] <= 1e-3
+    # and without the guard the same cut does delete it, so the guard is what keeps it
+    v2, f2, _ = closed_cut.cut_closed_surface(m.vertices, m.faces, 300, max_share=0.05, max_lost_share=1.0)
+    assert _near(trimesh.Trimesh(v2, f2, process=False), [0.0, 0.0, 2.08], 0.15) == 0 or len(f2) < len(f)
+
+
+def test_the_lost_part_check_sees_a_missing_plate():
+    from aro_studio.textures.transfer import surface_lost_share
+
+    m = body_with_plate()
+    body_only = trimesh.creation.icosphere(subdivisions=5)
+    body_only.apply_scale([1.0, 0.6, 2.0])
+    assert surface_lost_share(m, m) == 0.0
+    assert surface_lost_share(m, body_only) > 0.005  # the plate's share of the surface, all of it far from the result
+
+
+def test_a_weld_joins_copies_that_rounding_would_split():
+    from aro_studio.textures.transfer import weld_close
+
+    v = np.array([[0.0, 0.0, 0.0], [0.4999999, 0.0, 0.0], [0.5000001, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    ids = weld_close(v, 1e-6)
+    assert ids[1] == ids[2] and len(set(ids.tolist())) == 3

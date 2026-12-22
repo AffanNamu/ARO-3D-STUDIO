@@ -88,8 +88,9 @@ def transfer_maps(
     size: int,
     *,
     images: dict[str, np.ndarray] | None = None,
-    k: int = 16,
-    chunk: int = 200_000,
+    k: int = 32,
+    min_facing: float = 0.3,
+    chunk: int = 100_000,
     padding: int = 8,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Maps for ``dst``'s own UV layout, each texel sampled from ``src``'s maps (``images``, default: its material's) at the closest
@@ -114,10 +115,13 @@ def transfer_maps(
         q, bary = _closest_on_triangles(p[:, None, :], t[:, :, 0], t[:, :, 1], t[:, :, 2])
         d = np.linalg.norm(q - p[:, None, :], axis=-1)
         facing = (fn[cand] * n[:, None, :]).sum(-1)
-        cost = d + np.where(facing < 0, 1e3, 0.0)  # a face that looks the other way is the inside of a panel
+        # a face turned more than ~70 degrees away is the inside of a panel or the other wall of a fold. (Tried on Dec 22 and
+        # dropped: taking the outermost agreeing face within a cage depth, as a ray-cast baker does, painted dark streaks on
+        # the yellow panels and grey on the rear window frame: worse than the nearest face.)
+        cost = d + np.where(facing < min_facing, 1e3, 0.0)
         best = np.argmin(cost, axis=1)
         rows = np.arange(len(p))
-        bad = facing[rows, best] < 0
+        bad = facing[rows, best] < min_facing
         flipped += int(bad.sum())
         bad_parts.append(bad)
         f = cand[rows, best]
@@ -129,9 +133,15 @@ def transfer_maps(
     take = None
     if bad_all.any() and len(good_idx):
         # no outward-facing source face nearby (the inside of a panel, a pinched corner): such a texel takes the colour of the
-        # closest texel in 3D that found one, instead of the inside's (seen as light specks on the Dec 22 keke's canopy)
-        _, j = cKDTree(p_all[good_idx]).query(p_all[bad_all])
-        take = good_idx[j]
+        # closest texel in 3D that found one AND faces the same way, so never one on the other wall of the same thin panel (light
+        # patches of the cabin lining on the Dec 22 keke's black canopy)
+        bad_idx = np.flatnonzero(bad_all)
+        kk = min(16, len(good_idx))
+        _, j = cKDTree(p_all[good_idx]).query(p_all[bad_idx], k=kk)
+        j = j.reshape(len(bad_idx), kk)
+        agree = (n_all[good_idx[j]] * n_all[bad_idx][:, None, :]).sum(-1) > 0.3
+        first = np.where(agree.any(axis=1), agree.argmax(axis=1), 0)
+        take = good_idx[j[np.arange(len(bad_idx)), first]]
     maps: dict[str, np.ndarray] = {}
     for name, parts in vals.items():
         v = np.concatenate(parts)
@@ -199,23 +209,77 @@ def uv_chart_crossings(src: trimesh.Trimesh, cut: trimesh.Trimesh) -> int:
     return int(((lab[:, 0] != lab[:, 1]) | (lab[:, 1] != lab[:, 2])).sum())
 
 
+def weld_close(v: np.ndarray, share: float = 1e-7) -> np.ndarray:
+    """Dense ids that join vertices closer than ``share`` of the diagonal. Rounding to a grid splits a pair that falls on either side
+    of a grid line: after the Studio's turn and scale (stored as float32), 12 seam edges of the Dec 22 keke came apart that way, and
+    Manifold refused the surface as open."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    v = np.asarray(v, dtype=np.float64)
+    tol = share * float(np.linalg.norm(v.max(0) - v.min(0))) if len(v) else 0.0
+    pairs = cKDTree(v).query_pairs(max(tol, 1e-12), output_type="ndarray")
+    n = len(v)
+    graph = (
+        coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+        if len(pairs)
+        else coo_matrix((n, n))
+    )
+    _, labels = connected_components(graph, directed=False)
+    return np.asarray(labels, dtype=np.int64)
+
+
+def surface_lost_share(
+    src: trimesh.Trimesh, dst: trimesh.Trimesh, distance_share: float = 5e-3, n: int = 20_000
+) -> float:
+    """Share of points spread over ``src`` that are farther than ``distance_share`` of its diagonal from ``dst``: parts that a cut
+    deleted or moved far (a number plate, a bumper). Edge counts cannot see this."""
+    if len(dst.faces) == 0:
+        return 1.0
+    pts = trimesh.sample.sample_surface(src, n, seed=0)[0]
+    _, d, _ = trimesh.proximity.closest_point(dst, pts)
+    return float((np.asarray(d) > distance_share * float(np.linalg.norm(src.extents))).mean())
+
+
 def cut_shape(
-    mesh: trimesh.Trimesh, target_faces: int, max_share: float = 0.008
+    mesh: trimesh.Trimesh,
+    target_faces: int,
+    max_share: float = 0.008,
+    *,
+    lost_distance_share: float = 5e-3,
+    max_lost_share: float = 1e-3,
+    finish_with_merge: bool = False,
 ) -> tuple[trimesh.Trimesh, dict[str, Any]]:
     """The shape of ``mesh`` (positions welded across UV seams) cut towards ``target_faces``: Manifold's cut, which never merges the
     two walls of a thin part, as far as it can go within ``max_share`` of the diagonal; meshoptimizer's plain cut plus the tidy step
-    when Manifold refuses the surface. The result has no UVs."""
+    when Manifold refuses the surface. The cut stops before it deletes parts (see ``closed_cut``), so it can stay over budget: a lower
+    LOD passes a looser limit. Manifold also cannot go below some count on a surface full of thin double walls (about 36k on the Dec 22
+    keke): with ``finish_with_merge`` (for a distant LOD) meshoptimizer finishes the cut, which merges walls there. No UVs."""
     from aro_studio.geometry import closed_cut
-    from aro_studio.geometry.simplify_uv import _weld_ids, tidy_after_cut
+    from aro_studio.geometry.simplify_uv import tidy_after_cut
 
     v = np.asarray(mesh.vertices)
-    w = _weld_ids(v)
+    w = weld_close(
+        v, 1e-6
+    )  # stored float32 positions, turned and scaled: copies of a seam vertex can differ by ~1e-6 of the size
     _, first = np.unique(w, return_index=True)
     vw, fw = v[first], w[np.asarray(mesh.faces)]
+    keep = (fw[:, 0] != fw[:, 1]) & (fw[:, 1] != fw[:, 2]) & (fw[:, 0] != fw[:, 2])  # slivers the weld collapsed
+    fw = fw[keep]  # (a pair of triangles on the same corners is kept: facing opposite ways, it closes the surface)
     if closed_cut.available():
         try:
-            a, b, rep = closed_cut.cut_closed_surface(vw, fw, target_faces, max_share=max_share)
-            return trimesh.Trimesh(a, b, process=False), {"method": "manifold", **rep}
+            a, b, rep = closed_cut.cut_closed_surface(
+                vw,
+                fw,
+                target_faces,
+                max_share=max_share,
+                lost_distance_share=lost_distance_share,
+                max_lost_share=max_lost_share,
+            )
+            if not (finish_with_merge and len(b) > target_faces * 1.5):
+                return trimesh.Trimesh(a, b, process=False), {"method": "manifold", **rep}
+            note = f"manifold stopped at {len(b):,} triangles"
+            vw, fw = a, b
         except ValueError as e:
             note = str(e)
     else:
@@ -250,6 +314,6 @@ def cut_shape(
     out, tidy = tidy_after_cut(out)
     return trimesh.Trimesh(out.vertices, out.faces, process=False), {
         "method": "meshoptimizer",
-        "manifold_refused": note,
+        "manifold_note": note,
         **tidy,
     }
