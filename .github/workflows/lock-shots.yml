@@ -1,0 +1,26 @@
+name: Lock screenshots (temporary branch, delete me)
+on:
+  push:
+    branches: [tmp-lock-shots]
+permissions:
+  contents: write  # adds one file of screenshots to this temporary branch, nothing else
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements-dev.txt && pip install -e . --no-deps
+      - run: playwright install --with-deps chromium
+      - run: ARO_E2E_REQUIRED=1 ARO_E2E_SHOTS=e2e-shots pytest tests/e2e/test_access_lock_ui.py -q -rs
+      # Encrypted, so that the pictures are looked at before anybody else can see them
+      - run: |
+          tar -C e2e-shots -cf shots.tar $(cd e2e-shots && ls lock_*.png)
+          openssl cms -encrypt -binary -aes-256-cbc -in shots.tar -outform DER -out shots/shots.cms shots/cert.pem
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add shots/shots.cms
+          git commit -m "Lock screenshots (encrypted)"
+          git push origin HEAD:tmp-lock-shots
