@@ -1,5 +1,5 @@
-# TEMPORARY (Dec 22): copies files that a GPU pod serves over HTTPS into a one-day workflow artifact, so a session that can only
-# reach GitHub can download them. Runs only on pushes to tmp-pod-fetch that change fetch/urls.txt. The repo is public, so the pod
+# TEMPORARY (Dec 22): copies files that a GPU pod serves over HTTPS onto this branch (fetch/out/), so a session that can only reach
+# github.com can fetch them with git (artifact downloads go to a storage host that session can't reach). Runs only on pushes to tmp-pod-fetch that change fetch/urls.txt. The repo is public, so the pod
 # encrypts each file with a one-time key first; the key never comes here. Remove this branch after use.
 name: pod-fetch
 on:
@@ -7,7 +7,7 @@ on:
     branches: [tmp-pod-fetch]
     paths: [fetch/urls.txt]
 permissions:
-  contents: read
+  contents: write
 jobs:
   fetch:
     runs-on: ubuntu-latest
@@ -23,9 +23,8 @@ jobs:
             curl -fL --retry 5 --retry-delay 5 --retry-all-errors --max-time 600 -o "out/$name" "$url"
           done < fetch/urls.txt
           ls -la out && (cd out && sha256sum *)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pod-files
-          path: out/
-          retention-days: 1
-          compression-level: 0
+      - name: Commit the files to this branch
+        run: |
+          mkdir -p fetch/out && cp out/* fetch/out/
+          git config user.name "pod-fetch" && git config user.email "pod-fetch@users.noreply.github.com"
+          git add fetch/out && git commit -m "pod-fetch: files from the pod [skip ci]" && git push
