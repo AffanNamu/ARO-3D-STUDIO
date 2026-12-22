@@ -80,6 +80,7 @@ def run_pipeline(
         default_engine=engine.id,
         job_timeout_s=timeout_s,
         max_upload_mb=10,
+        access_token=None,  # called in memory, never served: a password meant for a public Studio must not stop the worker's own calls
     )
     ctx = build_context(settings, engines=[InProcessEngine(engine)])
     t0 = time.time()

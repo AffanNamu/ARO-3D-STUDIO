@@ -2,6 +2,7 @@
 
 ## Unreleased — post-audit completion and verification
 
+* **The Studio is locked by default.** With no `ARO_ACCESS_TOKEN` only a browser on the same computer can use it; everyone else gets `403 STUDIO_LOCKED` and a page that says what to set. A blank value no longer counts as a password. With one, every route except the page files and `/api/health` needs it (now also `/api/docs` and `/api/openapi.json`), a forged Host header or a `--root-path` prefix cannot skip it, and wrong guesses are limited.
 * TripoSR: licence evidence recorded; machine-readable lock (`engines/locks/triposr.json`) with revision/checksum pinning tool, SHA-256 verification before load, `weights_only=True` (torch ≥ 2.6), config class allow-list. Gate stays closed until the lock is complete — by design.
 * `ai_pipeline`: orient → scale → clean → decimate → re-ground → UV/bake → collision → LOD → validate for single-mesh AI output (tested on a synthetic mesh only). Fixed convex-hull reduction for smooth meshes.
 * Evidence tooling: `record_real_inference.py` + `verify_on_gpu_host.sh` (GPU), Unity batch-mode verifier + expectations file in every package, `verify_docker.sh`, `run_regression.py`, evidence readers and the seven-component status in the acceptance report.

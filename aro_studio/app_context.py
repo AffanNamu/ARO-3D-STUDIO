@@ -25,6 +25,7 @@ from aro_studio.processing.convert import convert_handler
 from aro_studio.processing.service import OPERATIONS, ProcessingService
 from aro_studio.projects.service import ProjectService
 from aro_studio.projects.sources import SourceService
+from aro_studio.security.access import AccessGuard
 from aro_studio.security.audit import AuditLog
 from aro_studio.security.ratelimit import RateLimiter
 from aro_studio.storage.layout import StorageLayout
@@ -51,6 +52,10 @@ class StudioContext:
     limiter: RateLimiter
     heavy_limiter: RateLimiter
     started: float = field(default_factory=time.time)
+    access: AccessGuard = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.access = AccessGuard(self.settings)
 
     def close(self) -> None:
         self.jobs.stop()

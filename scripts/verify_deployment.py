@@ -167,6 +167,11 @@ def main() -> int:
             "system endpoint never echoes the token",
             s == 200 and a.token not in json.dumps(j) and j.get("auth_enabled") is True,
         )
+    else:
+        s, j, _ = c.req("GET", "/api/projects")
+        if s == 403 and (j.get("error") or {}).get("code") == "STUDIO_LOCKED":
+            print("The Studio is locked because it has no password. Set ARO_ACCESS_TOKEN there and pass it with --token.")
+            return 1
     s, sysinfo, _ = c.req("GET", "/api/system")
     check(
         "system endpoint reports resources, queue and limits",

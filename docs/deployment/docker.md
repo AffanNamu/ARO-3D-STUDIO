@@ -16,8 +16,9 @@ docker run -d --name aro -p 7860:7860 \
 curl -s localhost:7860/api/health          # {"status":"ok",...}; also: docker inspect --format '{{.State.Health.Status}}' aro
 ```
 
-* **Auth:** set `ARO_ACCESS_TOKEN` (the API refuses non-health requests without it; the token is never baked into the image).
-  Without it the service starts unauthenticated; `/api/system` reports `auth_enabled: false`.
+* **Password:** set `ARO_ACCESS_TOKEN` (16+ random characters; it is never baked into the image). Without it the container starts but
+  stays **locked**: every request from outside the container is refused with `403 STUDIO_LOCKED`, and the page says what to set. That
+  includes a browser on the same machine, because Docker passes its requests on. Only the page files and `/api/health` stay open.
 * **Storage:** everything lives in `/home/user/data` (SQLite, versions, exports, HF cache via `HF_HOME`). Mount a volume or it is
   ephemeral. With `--read-only` and no volume, give the data dir a `--tmpfs /home/user/data:uid=1000,gid=1000`, otherwise the
   service exits with `ARO_DATA_DIR … is not writable`.
