@@ -1,2 +1,1 @@
-https://8kbs11uo1usurr-8080.proxy.runpod.net/0580e09e8ffbb0eb4007d2c0/A_default.glb.enc
-https://8kbs11uo1usurr-8080.proxy.runpod.net/0580e09e8ffbb0eb4007d2c0/cut.png.enc
+https://8kbs11uo1usurr-8080.proxy.runpod.net/0580e09e8ffbb0eb4007d2c0/B_steps24.glb.enc
