@@ -87,12 +87,17 @@ def remove_invalid(mesh: trimesh.Trimesh) -> tuple[trimesh.Trimesh, OpReport]:
     return out, _report("remove_invalid", mesh, out, removed_vertices=int((~ok).sum()))
 
 
-def merge_vertices(mesh: trimesh.Trimesh, tolerance: float | None = None) -> tuple[trimesh.Trimesh, OpReport]:
+def merge_vertices(
+    mesh: trimesh.Trimesh, tolerance: float | None = None, positions_only: bool = False
+) -> tuple[trimesh.Trimesh, OpReport]:
+    """Weld vertices at the same position. By default a UV seam stays split (the texture stays right). ``positions_only`` welds
+    across UV seams and normals too: use it only when the texture is re-baked afterwards (seams otherwise look like holes to
+    hole filling and to the mesh doctor)."""
     out = mesh.copy()
     digits = None
     if tolerance:
         digits = max(0, int(-np.floor(np.log10(tolerance))))
-    out.merge_vertices(digits_vertex=digits) if digits is not None else out.merge_vertices()
+    out.merge_vertices(digits_vertex=digits, merge_tex=positions_only, merge_norm=positions_only)
     return out, _report("merge_vertices", mesh, out, merged=len(mesh.vertices) - len(out.vertices))
 
 

@@ -1,6 +1,9 @@
 """PBR material presets and assignment (spec §14).
 
-Presets are physically *plausible starting points*, not measured data. All are metallic-roughness
+Presets are physically *plausible starting points*. The spec 2.3 categories added on 2026-12-21 take their base colour, metalness, roughness,
+IOR and transmission from the Physically Based database (physicallybased.info, data CC0 1.0, read 2026-12-21) where it lists the material
+(concrete, skin, water, porcelain for ceramic, marble for stone, soda-lime glass), and wood's base colour from Google Filament's material
+guide (sRGB 135,92,60 converted to linear). Leather and fabric are in neither source: their values are estimates and say so. All are metallic-roughness
 (glTF 2.0), which maps directly to Unity URP/HDRP Lit (Metallic/Smoothness = 1 - roughness).
 """
 
@@ -26,6 +29,40 @@ CATEGORY_DEFAULTS: dict[MaterialCategory, dict] = {
     ),
     C.INTERIOR: dict(base_color=(0.12, 0.12, 0.13, 1.0), metallic=0.0, roughness=0.85),
     C.GENERIC: dict(base_color=(0.7, 0.7, 0.7, 1.0), metallic=0.0, roughness=0.6),
+    # spec 2.3. Colours are linear (glTF baseColorFactor). Roughness 0 in the database means a polished sample; the game presets
+    # use a worn-surface roughness for wood, stone and concrete (estimate).
+    C.WOOD: dict(
+        base_color=(0.242, 0.107, 0.045, 1.0), metallic=0.0, roughness=0.65
+    ),  # Filament colour; roughness estimate
+    C.LEATHER: dict(base_color=(0.12, 0.06, 0.03, 1.0), metallic=0.0, roughness=0.55),  # estimate (no measured source)
+    C.FABRIC: dict(base_color=(0.35, 0.35, 0.36, 1.0), metallic=0.0, roughness=0.9, double_sided=True),  # estimate
+    C.CERAMIC: dict(base_color=(0.745, 0.745, 0.723, 1.0), metallic=0.0, roughness=0.1, ior=1.5),  # Porcelain
+    C.STONE: dict(
+        base_color=(0.83, 0.791, 0.753, 1.0), metallic=0.0, roughness=0.6, ior=1.5
+    ),  # Marble colour; roughness estimate
+    C.CONCRETE: dict(
+        base_color=(0.51, 0.51, 0.51, 1.0), metallic=0.0, roughness=0.85, ior=1.5
+    ),  # Concrete; database roughness 0.5
+    C.SKIN: dict(
+        base_color=(0.436, 0.227, 0.131, 1.0), metallic=0.0, roughness=0.5, ior=1.4
+    ),  # Skin IV (pick the tone per character)
+    C.WATER: dict(
+        base_color=(0.969, 0.996, 0.997, 1.0),
+        metallic=0.0,
+        roughness=0.0,
+        ior=1.3325,
+        transmission=1.0,
+        alpha_mode="BLEND",
+    ),
+    C.TRANSLUCENT: dict(
+        base_color=(0.984, 0.995, 0.995, 0.35),
+        metallic=0.0,
+        roughness=0.05,
+        ior=1.52,
+        transmission=0.9,
+        alpha_mode="BLEND",
+        double_sided=True,
+    ),  # Glass (Soda-lime); alpha kept for engines without transmission (Unity URP)
 }
 
 

@@ -25,6 +25,7 @@ Scope: runtime closure of `requirements.txt` (the CPU-safe Studio) and `requirem
 | httpx | 0.28.1 | BSD-3-Clause | direct | OK |
 | idna | 3.20 | BSD-3-Clause | transitive | OK |
 | jmespath | 1.1.0 | MIT | transitive | OK |
+| manifold3d | 4.0.0 | Apache-2.0 | direct | OK |
 | mapbox_earcut | 2.1.0 | ISC License (ISCL) | direct | OK |
 | marshmallow | 3.26.2 | MIT License | transitive | OK |
 | mypy_extensions | 1.1.0 | MIT | transitive | OK |
@@ -46,6 +47,7 @@ Scope: runtime closure of `requirements.txt` (the CPU-safe Studio) and `requirem
 | python-multipart | 0.0.32 | Apache-2.0 | direct | OK |
 | rtree | 1.4.1 | MIT | direct | OK |
 | s3transfer | 0.19.3 | Apache License 2.0 | transitive | OK |
+| scikit-image | 0.26.0 | BSD-3-Clause | direct | OK |
 | scipy | 1.18.1 | BSD License | direct | OK |
 | scramp | 1.5.0 | MIT-0 | transitive | OK |
 | shapely | 2.2.0 | BSD-3-Clause | direct | OK |
@@ -76,4 +78,4 @@ None: every package in the runtime closure declares a permissive licence (MIT / 
 
 * Declared licences come from package metadata, which can be wrong or incomplete; this audit is a screening step, not legal advice.
 * `xatlas` (UV unwrapping) wraps the MIT-licensed xatlas library.
-* `manifold3d` is intentionally not a dependency.
+* `manifold3d` (Apache-2.0, read on PyPI 2026-12-20) is used only by the mesh doctor's closed-shell rebuild (`aro_studio/geometry/doctor.py`).

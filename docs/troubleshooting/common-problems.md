@@ -12,7 +12,9 @@
 | "has not been validated" when designating production | designation requires a passing validation of that exact version | run Validate on that version |
 | Export shows **FAILED** | verification failed or an exception | open Exports → report; failed exports are kept with their error |
 | Khronos validator "not run" | Node.js / npm `gltf-validator` not installed | optional: `npm i -g gltf-validator`, set `ARO_GLTF_VALIDATOR_NODE_PATH` |
-| 401 in the UI | `ARO_ACCESS_TOKEN` is set | enter the token (Settings or the prompt) |
+| "This Studio is locked", no box to type in (403 `STUDIO_LOCKED`) | no password is set and you are not on the Studio's own computer | set `ARO_ACCESS_TOKEN` where the Studio runs, restart it, open the page again |
+| "This Studio is locked", with a password box (401) | `ARO_ACCESS_TOKEN` is set | type that value |
+| "Too many wrong passwords" (429) | more than `ARO_PASSWORD_ATTEMPTS_PER_MINUTE` (10) wrong tries from one address | wait up to a minute |
 | 429 | rate limit | wait the `Retry-After` seconds; polling job status is exempt |
 | Viewer says WebGL unavailable | browser/GPU blocklist | enable hardware acceleration; processing/exports still work |
 | Projects vanished on a Space | ephemeral disk after restart | export projects regularly; consider persistent storage (paid, opt-in) |

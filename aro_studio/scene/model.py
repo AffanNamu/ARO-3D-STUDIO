@@ -32,6 +32,16 @@ class MaterialCategory(str, Enum):
     LIGHTS = "lights"
     INTERIOR = "interior"
     GENERIC = "generic"
+    # engineering spec 2.3 (added 2026-12-21)
+    WOOD = "wood"
+    LEATHER = "leather"
+    FABRIC = "fabric"
+    CERAMIC = "ceramic"
+    STONE = "stone"
+    CONCRETE = "concrete"
+    SKIN = "skin"
+    WATER = "water"
+    TRANSLUCENT = "translucent"
 
 
 class MaterialDef(_M):
@@ -47,6 +57,9 @@ class MaterialDef(_M):
     alpha_mode: Literal["OPAQUE", "BLEND", "MASK"] = "OPAQUE"
     alpha_cutoff: float = Field(0.5, ge=0.0, le=1.0)
     double_sided: bool = False
+    # light passing through (glTF KHR_materials_transmission; 0 = opaque) and index of refraction (KHR_materials_ior; 1.5 = glTF default)
+    transmission: float = Field(0.0, ge=0.0, le=1.0)
+    ior: float = Field(1.5, ge=1.0, le=3.0)
     # channel -> texture name (see TextureDef). Channels: base_color, normal, roughness, metallic,
     # occlusion, emission
     textures: dict[str, str] = Field(default_factory=dict)
@@ -132,7 +145,7 @@ class PivotDef(_M):
 class WheelDef(_M):
     name: str
     axle: str
-    side: Literal["left", "right"]
+    side: Literal["left", "right", "center"]  # center: a single wheel on the centreline (trikes, motorcycles)
     position: Vec3  # wheel centre
     radius: float = Field(gt=0.0)
     width: float = Field(gt=0.0)
@@ -225,6 +238,9 @@ class Provenance(_M):
     generation_id: str | None = None
     input_image_sha256: str | None = None
     native_up: str | None = None  # the raw mesh's up axis (+Y, -Z, ...), when it was detected rather than assumed
+    photo_end: str | None = (
+        None  # native axis of the end the reference photo shows (fidelity.detect_camera_end), when it was clear
+    )
     note: str = ""
 
 

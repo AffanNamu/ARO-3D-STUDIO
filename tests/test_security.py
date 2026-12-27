@@ -162,6 +162,18 @@ def test_cgroup_files_parse_v1_v2_and_unlimited(monkeypatch, tmp_path):
     assert r.cgroup_memory_limit_mb() is None
 
 
+def test_cgroup_page_cache_counts_as_available(monkeypatch, tmp_path):
+    # model files just downloaded sit in the page cache and count in memory.current, but the kernel frees them on demand
+    from aro_studio.observability import resources as r
+
+    lim, use = tmp_path / "memory.max", tmp_path / "memory.current"
+    monkeypatch.setattr(r, "_CGROUP_FILES", ((str(lim), str(use)),))
+    lim.write_text(str(48_000 * 2**20))
+    use.write_text(str(47_990 * 2**20))
+    (tmp_path / "memory.stat").write_text(f"anon {8_000 * 2**20}\nfile {39_990 * 2**20}\nshmem 0\n")
+    assert r.cgroup_memory() == (48_000, 8_000)
+
+
 def test_unwritable_data_dir_gives_a_clear_error(tmp_path):
     import os
 

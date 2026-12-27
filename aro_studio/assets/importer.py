@@ -133,6 +133,14 @@ def import_mesh_bytes(
             else:
                 mesh.visual = trimesh.visual.TextureVisuals(uv=np.asarray(uv, dtype=np.float64))
                 mats[mat_name].textures["base_color"] = tex.name  # type: ignore[attr-defined]
+                kept = _keep_pbr_maps(mat, textures, texture_data)
+                for ch, t in kept.items():
+                    mats[mat_name].textures[ch] = t.name  # type: ignore[attr-defined]
+                if kept.keys() & {"roughness", "metallic"}:
+                    # glTF: a missing factor is 1.0, and the map's value is multiplied by it
+                    mf, rf = getattr(mat, "metallicFactor", None), getattr(mat, "roughnessFactor", None)
+                    mats[mat_name].metallic = 1.0 if mf is None else float(mf)  # type: ignore[attr-defined]
+                    mats[mat_name].roughness = 1.0 if rf is None else float(rf)  # type: ignore[attr-defined]
         elif (vc := vertex_colors(m)) is not None:
             mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=vc)
         meshes[pname] = mesh
@@ -161,11 +169,45 @@ def import_mesh_bytes(
     return sc, report
 
 
+def _keep_pbr_maps(mat: object, textures: dict[str, TextureDef], data: dict[str, bytes]) -> dict[str, TextureDef]:
+    """The rest of a glTF material's maps besides base colour: the normal map, and the packed metallic-roughness (and occlusion) image
+    split into single channels (glTF packs G = roughness, B = metallic, R = occlusion; the Studio stores them apart and the exporter
+    packs them again). Without these an engine's finished model loses its shine and its fine detail."""
+    from PIL import Image
+
+    out: dict[str, TextureDef] = {}
+    normal = getattr(mat, "normalTexture", None)
+    if isinstance(normal, Image.Image) and (
+        t := _keep_texture(normal.convert("RGB"), textures, data, channel="normal", colorspace="linear")
+    ):
+        out["normal"] = t
+    mr = getattr(mat, "metallicRoughnessTexture", None)
+    if isinstance(mr, Image.Image) and mr.mode in ("RGB", "RGBA"):
+        rgb = mr.convert("RGB")
+        for ch, band in (("roughness", 1), ("metallic", 2)):
+            if t := _keep_texture(rgb.getchannel(band), textures, data, channel=ch, colorspace="linear"):
+                out[ch] = t
+    occ = getattr(mat, "occlusionTexture", None)
+    if isinstance(occ, Image.Image) and (
+        t := _keep_texture(occ.convert("RGB").getchannel(0), textures, data, channel="occlusion", colorspace="linear")
+    ):
+        out["occlusion"] = t
+    return out
+
+
 MAX_TEXTURE_PX = 8192
 
 
-def _keep_texture(image: object, textures: dict[str, TextureDef], data: dict[str, bytes]) -> TextureDef | None:
-    """Store a decoded texture image once (keyed by its pixels' hash). JPEG sources stay JPEG; everything else becomes PNG."""
+def _keep_texture(
+    image: object,
+    textures: dict[str, TextureDef],
+    data: dict[str, bytes],
+    *,
+    channel: str = "base_color",
+    colorspace: str = "srgb",
+) -> TextureDef | None:
+    """Store a decoded texture image once (keyed by its pixels' hash and channel). JPEG sources stay JPEG; everything else becomes PNG.
+    A single-channel map (roughness, metallic, occlusion) is kept as a greyscale image."""
     import hashlib
 
     from PIL import Image
@@ -174,8 +216,8 @@ def _keep_texture(image: object, textures: dict[str, TextureDef], data: dict[str
         return None
     if max(image.size) > MAX_TEXTURE_PX:
         return None
-    rgba = image.convert("RGBA") if image.mode not in ("RGB", "RGBA") else image
-    digest = hashlib.sha256(rgba.tobytes() + repr(rgba.size).encode()).hexdigest()
+    rgba = image.convert("RGBA") if image.mode not in ("L", "RGB", "RGBA") else image
+    digest = hashlib.sha256(rgba.tobytes() + repr(rgba.size).encode() + channel.encode()).hexdigest()
     if digest in textures:
         return textures[digest]
     buf = io.BytesIO()
@@ -192,7 +234,8 @@ def _keep_texture(image: object, textures: dict[str, TextureDef], data: dict[str
         width=rgba.size[0],
         height=rgba.size[1],
         sha256=hashlib.sha256(blob).hexdigest(),
-        channel="base_color",
+        colorspace="linear" if colorspace == "linear" else "srgb",
+        channel=channel,
         format=fmt,
     )
     textures[digest], data[tex.file] = tex, blob

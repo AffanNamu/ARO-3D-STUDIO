@@ -104,3 +104,16 @@ def test_summary_gates_and_never_mixes_partial_with_full_scores():
     assert not low["passes_gates"]  # one object under 50
     mixed = summarise([_s(80), _s(30, partial=True)])
     assert mixed["mean"] == 80 and mixed["partial_mean"] == 30 and not mixed["passes_gates"]
+
+
+def test_a_photo_whose_background_was_never_removed_earns_no_outline_or_coverage(tmp_path):
+    # a busy street photo with no matting model: the engine models the whole frame as a box with the photo on it, and an outline
+    # check against that same uncut frame would pass it. The score must not reward it.
+    import numpy as np
+
+    rng = np.random.default_rng(0)
+    busy = Image.fromarray(rng.integers(0, 255, (512, 768, 3), dtype=np.uint8))
+    board = textured(trimesh.creation.box(extents=(3.0, 2.0, 0.2)).subdivide())
+    s = score_object("street", glb(board, tmp_path / "b.glb"), busy, category="special_vehicle")
+    assert s.detail.get("background_not_removed") is True
+    assert s.silhouette == 0 and s.coverage == 0

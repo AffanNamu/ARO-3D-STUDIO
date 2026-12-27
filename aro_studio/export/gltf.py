@@ -147,9 +147,16 @@ class GltfBuilder:
         )
         if m.alpha_mode == "MASK":
             gm.alphaCutoff = m.alpha_cutoff
+        ext: dict[str, dict] = {}
         if m.emissive_strength != 1.0 and max(em) > 0:
-            gm.extensions = {"KHR_materials_emissive_strength": {"emissiveStrength": m.emissive_strength}}
-            self.extensions.add("KHR_materials_emissive_strength")
+            ext["KHR_materials_emissive_strength"] = {"emissiveStrength": m.emissive_strength}
+        if m.transmission > 0:
+            ext["KHR_materials_transmission"] = {"transmissionFactor": m.transmission}
+        if abs(m.ior - 1.5) > 1e-6:
+            ext["KHR_materials_ior"] = {"ior": m.ior}
+        if ext:
+            gm.extensions = ext
+            self.extensions.update(ext)
         ch = m.textures
         if d := ch.get("base_color") and self._tex_data(ch["base_color"]):
             pbr.baseColorTexture = g.TextureInfo(index=self._texture(ch["base_color"], *d))

@@ -17,11 +17,17 @@ _WORKER = Path(__file__).with_name("_xatlas_worker.py")
 
 
 def _run_xatlas(
-    positions: np.ndarray, indices: np.ndarray, timeout_s: float
+    positions: np.ndarray, indices: np.ndarray, timeout_s: float, resolution: int = 0, padding: int = 0
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     with tempfile.TemporaryDirectory(prefix="xatlas_") as td:
         src, dst = Path(td, "in.npz"), Path(td, "out.npz")
-        np.savez(src, positions=positions.astype(np.float32), indices=indices.astype(np.uint32))
+        np.savez(
+            src,
+            positions=positions.astype(np.float32),
+            indices=indices.astype(np.uint32),
+            resolution=np.int64(resolution),
+            padding=np.int64(padding),
+        )
         try:
             proc = subprocess.run(  # noqa: S603
                 [sys.executable, "-I", str(_WORKER), str(src), str(dst)],
@@ -49,9 +55,17 @@ def _run_xatlas(
 
 
 def unwrap_jointly(
-    meshes: dict[str, trimesh.Trimesh], *, max_faces: int = DEFAULT_MAX_FACES, timeout_s: float = 180.0
+    meshes: dict[str, trimesh.Trimesh],
+    *,
+    max_faces: int = DEFAULT_MAX_FACES,
+    timeout_s: float = 180.0,
+    resolution: int | None = None,
+    padding: int = 0,
 ) -> dict[str, trimesh.Trimesh]:
-    """Unwrap all ``meshes`` into ONE shared 0..1 UV atlas. Returns new meshes (vertex-split, with UVs)."""
+    """Unwrap all ``meshes`` into ONE shared 0..1 UV atlas. Returns new meshes (vertex-split, with UVs).
+
+    With ``resolution`` (the texture size it will be baked at) the charts are packed with ``padding`` texels between them.
+    """
     names = list(meshes)
     if not names:
         raise InvalidInputError("No meshes to unwrap.")
@@ -68,7 +82,7 @@ def unwrap_jointly(
         idx.append(np.asarray(m.faces, dtype=np.uint32) + v_off)
         v_off += len(m.vertices)
     positions, indices = np.concatenate(pos), np.concatenate(idx)
-    vmapping, new_idx, uvs = _run_xatlas(positions, indices, timeout_s)
+    vmapping, new_idx, uvs = _run_xatlas(positions, indices, timeout_s, resolution or 0, padding if resolution else 0)
     # xatlas keeps face order; verify rather than assume.
     old_c = positions[indices].mean(axis=1)
     new_c = positions[vmapping][new_idx].mean(axis=1)

@@ -66,6 +66,29 @@ def test_unwrap_timeout_maps_to_resource_limit(monkeypatch, tmp_path):
         unwrap_jointly({"s": trimesh.creation.icosphere(1)}, timeout_s=0.5)
 
 
+def test_unwrap_for_a_texture_size_leaves_a_gap_between_charts():
+    """Charts packed edge to edge bleed into each other under bilinear filtering and mip-maps: with a resolution they keep a gap."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    m = unwrap_jointly({"s": coloured_sphere(3)}, resolution=512, padding=8)["s"]
+    uv, faces = np.asarray(m.visual.uv), np.asarray(m.faces)
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    n = len(uv)
+    _, chart = connected_components(coo_matrix((np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(n, n)))
+    assert chart.max() > 0  # a sphere needs several charts
+    # dense samples on every triangle, labelled by chart; the nearest sample of ANOTHER chart must be several texels away
+    w = np.random.default_rng(0).dirichlet((1, 1, 1), 40)
+    pts = (w[None, :, :, None] * uv[faces][:, None, :, :]).sum(2).reshape(-1, 2)
+    lab = np.repeat(chart[faces[:, 0]], len(w))
+    tree = cKDTree(pts)
+    d, j = tree.query(pts, k=40)
+    other = lab[j] != lab[:, None]
+    gap_texels = (np.where(other, d, np.inf).min()) * 512
+    assert gap_texels > 4, gap_texels
+
+
 def test_bake_projects_colour_from_source():
     s = coloured_sphere(3)
     uvm = unwrap_jointly({"s": s})["s"]
@@ -81,6 +104,42 @@ def test_bake_projects_colour_from_source():
     assert (
         np.abs(img[ys[i], xs[i]].astype(int) - np.asarray(s.visual.vertex_colors[nearest][:3]).astype(int)).max() == 0
     )
+
+
+def test_bake_takes_the_colour_of_the_side_the_surface_faces_on_thin_sheets():
+    """A canopy 1 mm thick: yellow outside (facing up), black inside. The top surface must bake yellow, not the nearer black."""
+    top = trimesh.creation.box((1.0, 0.001, 1.0)).subdivide().subdivide()
+    up = np.asarray(top.vertex_normals)[:, 1] > 0
+    col = np.where(up[:, None], [230, 190, 20, 255], [10, 10, 10, 255]).astype(np.uint8)
+    top.visual = trimesh.visual.ColorVisuals(mesh=top, vertex_colors=col)
+    # the target is the upper face only, offset a little downwards (decimation moves surfaces), so the nearest vertex is often below
+    target = trimesh.creation.box((1.0, 0.001, 1.0))
+    keep = np.asarray(target.face_normals)[:, 1] > 0.9
+    target = trimesh.Trimesh(target.vertices, target.faces[keep], process=False)
+    target.apply_translation((0, -0.0004, 0))
+    uvm = unwrap_jointly({"t": target.subdivide().subdivide()})["t"]
+    png, stats = bake_color_texture([uvm], top, 512)
+    img = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+    _, cov = rasterize_uv_positions([uvm], 512)
+    baked = img[cov].astype(int)
+    assert (np.abs(baked - [230, 190, 20]).max(1) < 10).mean() > 0.98, stats
+
+
+def test_bake_blends_between_source_vertices_instead_of_painting_cells():
+    """A smooth colour ramp carried by a coarse source mesh must bake as a ramp, not as flat Voronoi cells around each vertex."""
+    src = trimesh.creation.box((1.0, 0.001, 1.0)).subdivide().subdivide()
+    x = np.asarray(src.vertices)[:, 0] + 0.5
+    col = np.stack([x * 255, 255 - x * 255, np.full_like(x, 60), np.full_like(x, 255)], 1).astype(np.uint8)
+    src.visual = trimesh.visual.ColorVisuals(mesh=src, vertex_colors=col)
+    target = trimesh.creation.box((1.0, 0.001, 1.0))
+    keep = np.asarray(target.face_normals)[:, 1] > 0.9
+    target = trimesh.Trimesh(target.vertices, target.faces[keep], process=False)
+    uvm = unwrap_jointly({"t": target.subdivide().subdivide()})["t"]
+    png, _ = bake_color_texture([uvm], src, 512)
+    img = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+    _, cov = rasterize_uv_positions([uvm], 512)
+    # with one colour per nearest vertex the red channel would take only as many values as there are vertex columns (17)
+    assert len(np.unique(img[cov][:, 0])) > 60
 
 
 def test_bake_requires_uv_colours_and_valid_resolution():
@@ -201,3 +260,56 @@ def test_textured_face_colours_follow_the_uv_layout():
     assert (
         textured_face_colors(plain, buf.getvalue()) is None
     )  # no UVs: the caller falls back to the flat material colour
+
+
+def test_bake_from_a_textured_source_keeps_the_detail_of_its_texture():
+    """A source whose colour lives in an image (TRELLIS.2's per-texel bake, an uploaded textured model) bakes texel for texel.
+
+    Two triangles stand for the source's large faces, painted with a fine checkerboard: as vertex colours the four corners would
+    give one flat grey, so the stripes surviving into the target texture show that the image itself is sampled.
+    """
+    import numpy as np
+    import trimesh
+    from PIL import Image
+
+    from aro_studio.textures.bake import colour_source
+
+    quad = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], faces=[[0, 1, 2], [0, 2, 3]], process=False
+    )
+    quad.visual = trimesh.visual.TextureVisuals(uv=np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float64))
+    yy, xx = np.mgrid[0:512, 0:512]
+    checker = (((xx // 32) + (yy // 32)) % 2 * 255).astype(np.uint8)
+    img = Image.fromarray(np.stack([checker] * 3, axis=-1))
+    target = quad.copy()
+    target.visual = trimesh.visual.TextureVisuals(uv=np.array([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]))
+    png, stats = bake_color_texture([target], colour_source(quad, img), 512, padding=0)
+    out = np.asarray(Image.open(io.BytesIO(png)).convert("L"))[60:450, 60:450]
+    assert stats["coverage"] > 0.5
+    assert (out < 40).mean() > 0.3 and (out > 215).mean() > 0.3  # black and white squares, not a blended grey
+
+
+def test_attribute_maps_sample_the_field_at_every_texel():
+    """The per-texel bake used for TRELLIS.2's voxel colours: stripes 2 cm wide on a 1 m square stay sharp in a 512 px map.
+
+    The square has only 4 corners, so one value per vertex could not show a single stripe.
+    """
+    import numpy as np
+    import trimesh
+
+    from aro_studio.textures.bake import bake_attribute_maps
+
+    quad = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], faces=[[0, 1, 2], [0, 2, 3]], process=False
+    )
+    quad.visual = trimesh.visual.TextureVisuals(uv=np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float64))
+
+    def field(p):
+        on = (np.floor(p[:, 0] / 0.02) % 2).astype(np.float64)
+        return {"base_color": np.stack([on, on, on], axis=1), "roughness": np.full(len(p), 0.5)}
+
+    maps, stats = bake_attribute_maps(quad, field, 512)
+    row = maps["base_color"][256, :, 0]
+    assert stats["coverage"] > 0.95
+    assert maps["roughness"].shape == (512, 512, 1) and abs(int(maps["roughness"][100, 100, 0]) - 128) <= 1
+    assert (np.abs(np.diff(row.astype(int))) > 200).sum() >= 45  # ~50 sharp black/white edges across the square

@@ -1,6 +1,7 @@
-import { api, setUnauthorizedHandler, token } from './api.js';
-import { $, clear, errorToast, h, icon, modal, toast } from './dom.js';
+import { setLockedHandler } from './api.js';
+import { $, clear, errorToast, h, icon } from './dom.js';
 import { refreshPills } from './jobs.js';
+import { isLocked, lock } from './lock.js';
 
 const ROUTES = [
   ['dashboard', 'Dashboard', () => import('./views/dashboard.js')],
@@ -14,7 +15,6 @@ const ROUTES = [
   ['settings', 'Settings', () => import('./views/settings.js')],
 ];
 let current = null;
-let promptingToken = false;
 
 function buildNav() {
   const nav = $('#nav');
@@ -28,6 +28,7 @@ async function route() {
   const [, key = 'dashboard', ...rest] = location.hash.replace(/^#/, '').split('/');
   const def = ROUTES.find((r) => r[0] === key) || ROUTES[0];
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === def[0]));
+  document.querySelector('#nav a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });   // on a phone the menu is a sideways row
   const view = $('#view');
   const ticket = ++routeTicket;   // views mount asynchronously: only the newest navigation may own the page
   current?.unmount?.();
@@ -51,17 +52,10 @@ async function route() {
   view.focus({ preventScroll: true });
 }
 
-function askToken() {
-  if (promptingToken) return; promptingToken = true;
-  const input = h('input', { type: 'password', placeholder: 'Access token', autocomplete: 'off' });
-  modal('Access token required', h('div', null, h('p', null, 'This Studio is protected. Enter the access token set by the administrator (ARO_ACCESS_TOKEN). It is kept in this browser tab only.'), input),
-    [{ label: 'Unlock', cls: 'primary', onClick: () => { token.set(input.value.trim()); promptingToken = false; route(); refreshPills(); } }]);
-}
-
 buildNav();
-setUnauthorizedHandler(askToken);
+setLockedHandler((kind) => lock(kind, () => { route(); refreshPills(); }));
 window.addEventListener('hashchange', route);
-window.addEventListener('unhandledrejection', (e) => { if (!(e.reason && e.reason.status === 401)) errorToast(e.reason || new Error('Unexpected error')); });
+window.addEventListener('unhandledrejection', (e) => { if (!isLocked()) errorToast(e.reason || new Error('Unexpected error')); });
 route();
 refreshPills();
-setInterval(refreshPills, 4000);
+setInterval(() => { if (!isLocked()) refreshPills(); }, 4000);

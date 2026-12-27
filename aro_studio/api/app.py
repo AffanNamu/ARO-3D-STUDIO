@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import mimetypes
 import time
@@ -25,14 +24,17 @@ from aro_studio.api.schemas import (
     DuplicateBody,
     ExportBody,
     GenerateBody,
+    KekeTemplateBody,
     ProcessBody,
     ProjectCreate,
     ProjectPatch,
+    RenderBody,
     StatusBody,
 )
 from aro_studio.app_context import StudioContext, build_context
 from aro_studio.assets import taxonomy
 from aro_studio.assets.importer import import_mesh_bytes
+from aro_studio.config import get_settings
 from aro_studio.core.enums import JobState, Stage
 from aro_studio.core.errors import (
     EngineUnavailableError,
@@ -40,7 +42,6 @@ from aro_studio.core.errors import (
     NotFoundError,
     RateLimitedError,
     StudioError,
-    UnauthorizedError,
     explain_exception,
 )
 from aro_studio.core.ids import require_id
@@ -53,7 +54,9 @@ from aro_studio.observability.resources import cgroup_memory_limit_mb, snapshot
 from aro_studio.processing.ai_pipeline import default_up_axis
 from aro_studio.processing.service import OPERATIONS
 from aro_studio.scene.model import Provenance
+from aro_studio.security.access import is_open_path, route_path, startup_warnings
 from aro_studio.security.filenames import sanitize_filename, slugify
+from aro_studio.vehicles.keke import KekeParams, build_keke, colours_from_photo
 from aro_studio.vehicles.titan480 import build_titan480
 
 log = get_logger("api")
@@ -98,6 +101,8 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        for warning in startup_warnings(ctx.settings if ctx else get_settings()):
+            log.warning(warning)
         yield
         if "ctx" in holder and ctx is None:  # we built it, so we close it (worker threads, model, database)
             holder["ctx"].close()
@@ -121,22 +126,12 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
     # -- middleware -----------------------------------------------------------------------------
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        path = request.url.path
+        path = route_path(request.scope)
         t0 = time.perf_counter()
         try:
-            if path.startswith("/api") and path not in ("/api/health", "/api/docs", "/api/openapi.json"):
+            if not is_open_path(path):
                 c = get_ctx()
-                token = c.settings.access_token
-                client = request.client.host if request.client else "unknown"
-                if token is not None:
-                    supplied = request.headers.get("authorization", "")
-                    supplied = supplied[7:] if supplied.lower().startswith("bearer ") else ""
-                    if not hmac.compare_digest(supplied.encode(), token.get_secret_value().encode()):
-                        raise UnauthorizedError(
-                            "A valid access token is required.",
-                            recommended_action="Open Settings and enter the access token.",
-                        )
-                    client = "token"
+                client = c.access.check(request.scope)
                 if not (
                     request.method == "GET" and path.startswith("/api/jobs")
                 ):  # job polling is a cheap read; never throttle progress UIs
@@ -223,6 +218,19 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             "geometry_operations": known_operations(),
             "processing_operations": OPERATIONS,
         }
+
+    @app.get("/api/categories/{category_id}/plan")
+    def category_plan(
+        category_id: str, has_image: bool = True, prefer_template: bool = False, template: str | None = None
+    ):
+        """How the Studio would build an object of this category (engineering spec 3, 4 and 13): strategy, settings, stages."""
+        from aro_studio.categories.planner import plan_generation
+        from aro_studio.categories.profiles import get_profile
+
+        plan = plan_generation(
+            category_id, has_reference_image=has_image, prefer_template=prefer_template, template=template
+        )
+        return {"plan": plan.to_dict(), "profile": get_profile(category_id).to_dict()}
 
     @app.get("/api/audit")
     def audit(limit: int = 100, c: StudioContext = C):
@@ -458,8 +466,8 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
         auto_align_yaw: str | None = Form(None),
         up: str | None = Form(None, pattern=r"^[+-][XYZ]$"),
         forward: str | None = Form(None, pattern=r"^[+-][XYZ]$"),
-        target_triangles: int = Form(24_000, ge=100, le=25_000),
-        texture_resolution: int = Form(1024),
+        target_triangles: int | None = Form(None, ge=100, le=25_000),  # None: the category profile decides
+        texture_resolution: int | None = Form(None),  # None: the category profile decides
         lod: str | None = Form(None),
         formats: str = Form("glb"),
         use_cache: str | None = Form(None),
@@ -475,7 +483,7 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
         """
         if up and forward and up[1] == forward[1]:
             raise InvalidInputError("Up and forward directions must use different axes.")
-        if texture_resolution not in (512, 1024, 2048):
+        if texture_resolution is not None and texture_resolution not in (512, 1024, 2048):
             raise InvalidInputError("texture_resolution must be 512, 1024 or 2048.")
         fmts = [f for f in (x.strip() for x in formats.split(",")) if f]
         if not fmts or len(fmts) > 8 or any(f not in EXPORT_FORMATS for f in fmts):
@@ -552,8 +560,6 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             "preprocess": preprocess_value,
             "use_cache": form_flag(use_cache, True),
             "force": force,
-            "target_triangles": target_triangles,
-            "texture_resolution": texture_resolution,
             "lod": form_flag(lod, True),
             "formats": fmts,
             "length_supplied": length_m is not None,  # otherwise the size is a flagged placeholder
@@ -566,6 +572,11 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             ("height_m", height_m),
             ("up", up),
             ("forward", forward),
+            (
+                "target_triangles",
+                target_triangles,
+            ),  # only when the person set it: otherwise the category profile decides
+            ("texture_resolution", texture_resolution),
         ):
             if value is not None:
                 params[key] = value
@@ -710,6 +721,76 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             tmp.replace(f)
         return FileResponse(f, media_type="model/gltf-binary", headers={"Cache-Control": "private, max-age=3600"})
 
+    @app.get("/api/render-qualities")
+    def render_qualities(c: StudioContext = C):
+        """The two render qualities (spec 9) and whether the final one can run here (it needs Blender)."""
+        from aro_studio import rendering
+
+        av = c.exports.blender.availability()
+        return {
+            "qualities": [
+                {
+                    **q.to_dict(),
+                    "available": True if q.name == "preview" else av["ok"],
+                    "how": [] if q.name == "preview" else av["how"],
+                }
+                for q in rendering.QUALITIES.values()
+            ],
+            "views": list(rendering.VIEWS),
+        }
+
+    @app.get("/api/versions/{vid}/render/preview.png")
+    def render_preview(vid: str, view: str = "3q", size: int = 768, c: StudioContext = C):
+        """A fast preview render (CPU, in-process), cached per version, view and size."""
+        from aro_studio import rendering
+
+        require_id(vid, "version")
+        c.assets.get_version(vid)
+        _, views, sz = rendering.check_request("preview", [view], size)
+        cache = c.layout.root / "cache" / "renders" / vid
+        cache.mkdir(parents=True, exist_ok=True)
+        f = cache / f"preview-{views[0]}-{sz}.png"
+        if not f.exists():
+            tmp = f.with_suffix(".tmp")
+            tmp.write_bytes(rendering.render_preview(c.assets.load_scene(vid), views[0], sz))
+            tmp.replace(f)
+        return FileResponse(f, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/versions/{vid}/render", status_code=202)
+    def render_final(vid: str, b: RenderBody, c: StudioContext = C):
+        """Queue final-quality renders (Blender Cycles, CPU). Answers at once with the exact reasons when Blender is missing."""
+        from aro_studio import rendering
+
+        v = c.assets.get_version(vid)
+        _, views, size = rendering.check_request("final", b.views, b.size)
+        av = c.exports.blender.availability()
+        if not av["ok"]:
+            raise EngineUnavailableError(
+                "Final renders need Blender, which is not available here: " + " ".join(av["reasons"]),
+                recommended_action=" ".join(av["how"]) or "Use the preview render.",
+            )
+        return c.jobs.submit(
+            "render",
+            {"version_id": vid, "views": views, "size": size, "samples": b.samples},
+            project_id=v["project_id"],
+            asset_id=v["asset_id"],
+            priority=b.priority,
+        )
+
+    @app.get("/api/versions/{vid}/render/final/{view}.png")
+    def render_final_file(vid: str, view: str, c: StudioContext = C):
+        from aro_studio import rendering
+
+        require_id(vid, "version")
+        if view not in rendering.VIEWS:
+            raise NotFoundError("Unknown view.")
+        f = c.layout.root / "cache" / "renders" / vid / f"final-{view}.png"
+        if not f.exists():
+            raise NotFoundError(
+                "No final render of this view yet.", recommended_action="Queue one with POST .../render."
+            )
+        return FileResponse(f, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
     @app.post("/api/versions/{vid}/inspect")
     def inspect_version(vid: str, c: StudioContext = C):
         sc = c.assets.load_scene(vid)
@@ -786,6 +867,38 @@ def create_app(ctx: StudioContext | None = None) -> FastAPI:
             description="Procedural reference model (not AI-generated)",
         )
         return v
+
+    @app.post("/api/assets/{aid}/reference/keke", status_code=201)
+    def create_keke_template(aid: str, b: KekeTemplateBody | None = None, c: StudioContext = C):
+        """Create the ARO KEKE *template*: a hand-built clean model whose colours can come from a project photo and whose
+        size can be set. It is not AI output and says so."""
+        b = b or KekeTemplateBody()
+        asset = c.assets.get_asset(aid)
+        if asset["category"] != "special_vehicle":
+            raise InvalidInputError(
+                "The keke template is a special vehicle; create the asset in the 'special_vehicle' category."
+            )
+        params = KekeParams()
+        for key, attr in (("length_m", "length"), ("width_m", "width"), ("height_m", "height")):
+            if getattr(b, key) is not None:
+                setattr(params, attr, getattr(b, key))
+        note = "Original procedurally authored ARO KEKE template. NOT an AI reconstruction."
+        if b.source_sha256:
+            photo = c.sources.open(asset["project_id"], b.source_sha256)
+            cut = preprocess(photo, PreprocessOptions(remove_background="auto", output_size=384)).image
+            params.colours = colours_from_photo(cut.convert("RGBA"))
+            note += " Paint colours taken from the source photo."
+        sc = build_keke(asset["name"], params)
+        sc.manifest.provenance = Provenance(
+            source="procedural_reference", input_image_sha256=b.source_sha256, note=note
+        )
+        return c.assets.add_version(
+            aid,
+            sc,
+            stage=Stage.RAW,
+            operation="reference.keke",
+            description="Keke template (hand-built, not AI-generated)",
+        )
 
     # -- engines & generation ---------------------------------------------------------------------
     @app.get("/api/engines")

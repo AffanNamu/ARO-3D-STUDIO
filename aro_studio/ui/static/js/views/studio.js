@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { append, bar, clear, confirmDialog, empty, errorToast, field, fmt, h, icon, kv, modal, nav, notice, promptDialog, select, statusChip, toast } from '../dom.js';
 import { trackJob } from '../jobs.js';
-import { Viewer } from '../viewer.js';
+import { BACKGROUNDS, VIEW_MODES, Viewer } from '../viewer.js';
 import { assetCard, createAssetDialog, createProjectDialog, runProcess, taxonomy } from './common.js';
 import { reportView } from './validation.js';
 
@@ -47,15 +47,24 @@ async function initViewer(center) {
 }
 
 function toolbar() {
-  const btn = (label, fn, on) => h('button', { onclick: (e) => { fn(e.currentTarget); }, class: on ? 'on' : '' }, label);
-  const toggle = (label, flag, init) => { const b = btn(label, (el) => { const v = !viewer.flags[flag]; viewer.set(flag, v); el.classList.toggle('on', v); }, init); return b; };
-  const shading = (label, mode) => { const b = btn(label, () => { viewer.set('shading', mode); [...b.parentElement.children].forEach((c) => c.classList.toggle('on', c === b)); }, mode === 'pbr'); return b; };
-  return h('div', { class: 'vtoolbar' },
-    h('div', { class: 'grp', role: 'group', 'aria-label': 'Camera views' }, ...['front', 'rear', 'left', 'right', 'top', 'bottom', 'iso'].map((v) => btn(fmt.title(v), () => viewer.setView(v))), btn('Reset', () => viewer.reset())),
-    h('div', { class: 'grp', role: 'group', 'aria-label': 'Shading' }, shading('Material', 'pbr'), shading('Clay', 'clay'), shading('Normals', 'normal'), toggle('Wireframe', 'wire', false)),
-    h('div', { class: 'grp', role: 'group', 'aria-label': 'Overlays' }, toggle('Grid', 'grid', true), toggle('Bounds', 'bbox', false), toggle('Collision', 'collision', false), toggle('Rig', 'rig', false)),
+  const btn = (label, fn, on, title) => h('button', { onclick: (e) => { fn(e.currentTarget); }, class: on ? 'on' : '', title }, label);
+  const toggle = (label, flag, title) => h('button', { 'data-flag': flag, class: viewer.flags[flag] ? 'on' : '', title, onclick: () => viewer.set(flag, !viewer.flags[flag]) }, label);
+  const mode = (m) => h('button', { 'data-mode': m.id, class: viewer.mode === m.id ? 'on' : '', title: `${m.hint} (key ${m.key})`, onclick: () => viewer.set('shading', m.id) }, m.label);
+  const bgNames = Object.keys(BACKGROUNDS);
+  const tb = h('div', { class: 'vtoolbar' },
+    h('div', { class: 'grp', role: 'group', 'aria-label': 'Camera views' }, ...['front', 'rear', 'left', 'right', 'top', 'bottom', 'under', 'iso'].map((v) => btn(fmt.title(v), () => viewer.setView(v), false, v === 'under' ? 'Three-quarter view from underneath' : null)), btn('Reset', () => viewer.reset(), false, 'Frame the whole model (key F)')),
+    h('div', { class: 'grp', role: 'group', 'aria-label': 'View mode' }, ...VIEW_MODES.map(mode)),
+    h('div', { class: 'grp', role: 'group', 'aria-label': 'Overlays' }, toggle('Wire', 'wire', 'Wire overlay on any view mode (key W)'), toggle('Grid', 'grid'), toggle('Shadow', 'shadow', 'Soft ground shadow'), toggle('Bounds', 'bbox'), toggle('Collision', 'collision'), toggle('Rig', 'rig')),
     h('div', { class: 'grp', id: 'lodbtns', role: 'group', 'aria-label': 'Level of detail' }),
-    h('div', { class: 'grp' }, btn('Light', () => { const p = document.getElementById('vlight'); p.hidden = !p.hidden; }), btn('Stats', () => { const p = document.getElementById('vstats'); p.hidden = !p.hidden; }, true), btn('Screenshot', () => { const a = document.createElement('a'); a.href = viewer.screenshot(); a.download = `${S.asset.name.replace(/\W+/g, '-')}.png`; a.click(); })));
+    h('div', { class: 'grp' }, toggle('Turntable', 'turntable', 'Spin the model slowly (key T)'),
+      btn('Background', () => viewer.setBackground(bgNames[(bgNames.indexOf(viewer.background) + 1) % bgNames.length]), false, 'Dark, studio grey or light background'),
+      btn('Light', () => { const p = document.getElementById('vlight'); p.hidden = !p.hidden; }), btn('Stats', () => { const p = document.getElementById('vstats'); p.hidden = !p.hidden; }, true), btn('Screenshot', () => { const a = document.createElement('a'); a.href = viewer.screenshot(); a.download = `${S.asset.name.replace(/\W+/g, '-')}-${viewer.mode}.png`; a.click(); })));
+  // keyboard shortcuts change the viewer directly, so the buttons follow the viewer rather than their own clicks
+  viewer.onState = () => {
+    tb.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === viewer.mode));
+    tb.querySelectorAll('[data-flag]').forEach((b) => b.classList.toggle('on', !!viewer.flags[b.dataset.flag]));
+  };
+  return tb;
 }
 function drawLodButtons() {
   const g = document.getElementById('lodbtns'); if (!g) return; clear(g);
@@ -70,7 +79,7 @@ function paintStats() {
   const el = document.getElementById('vstats'); if (!el || !S.stats) return; const s = S.stats;
   const d = s.dimensions.map((x) => x.toFixed(2)).join(' × ');
   clear(el); append(el, [h('div', null, 'Vertices (GPU) ', h('b', null, fmt.int(s.vertices))), h('div', null, 'Triangles  ', h('b', null, fmt.int(s.triangles))), h('div', null, 'Materials  ', h('b', null, s.materials), '  Textures ', h('b', null, s.textures)),
-    h('div', null, 'Size (m)   ', h('b', null, d)), h('div', null, 'File       ', h('b', null, fmt.bytes(s.fileSize))), s.lods.length ? h('div', null, 'LOD        ', h('b', null, `LOD${s.lod}`), '  ', s.lods.map((l) => `${l.level}:${fmt.int(l.triangles)}`).join(' ')) : null]);
+    h('div', null, 'Size (m)   ', h('b', null, d)), h('div', null, 'File       ', h('b', null, fmt.bytes(s.fileSize))), s.uvs === false ? h('div', null, 'UVs        ', h('b', null, 'none (UV checker shows flat colour)')) : null, s.lods.length ? h('div', null, 'LOD        ', h('b', null, `LOD${s.lod}`), '  ', s.lods.map((l) => `${l.level}:${fmt.int(l.triangles)}`).join(' ')) : null]);
 }
 
 // ---------------------------------------------------------------- left: pipeline
@@ -170,6 +179,8 @@ function srcBody() {
   }
   if (a.category === 'heavy_truck') c.append(h('div', { style: { marginTop: '8px' } }, h('button', { class: 'btn', onclick: async () => { try { const v = await api.post(`/api/assets/${a.asset_id}/reference/titan480`); toast('Reference created', 'Procedural ARO TITAN 480 (not AI-generated)', 'ok'); nav(`#/studio/${a.asset_id}/${v.version_id}`); } catch (e) { errorToast(e); } } }, 'Create ARO TITAN 480 reference'),
     h('div', { class: 'hint', style: { marginTop: '4px' } }, 'An original, procedurally authored 6×4 tractor: clearly labelled, never presented as AI output. It lets every stage after reconstruction run for real.')));
+  if (a.category === 'special_vehicle') c.append(h('div', { style: { marginTop: '8px' } }, h('button', { class: 'btn', onclick: async () => { try { const v = await api.post(`/api/assets/${a.asset_id}/reference/keke`, gen && gen.input_image_sha256 ? { source_sha256: gen.input_image_sha256 } : {}); toast('Template created', 'Hand-built ARO KEKE (not AI-generated)', 'ok'); nav(`#/studio/${a.asset_id}/${v.version_id}`); } catch (e) { errorToast(e); } } }, 'Create clean keke template'),
+    h('div', { class: 'hint', style: { marginTop: '4px' } }, 'A hand-built keke with clean flat colours, coloured from your photo when there is one. Clearly labelled, never presented as AI output.')));
   if (gen) c.append(h('div', { style: { marginTop: '10px' } }, h('h3', null, 'Last generation'), kv({ Status: statusChip(gen.status), Engine: `${gen.engine_id}`, Device: gen.device || '—', Inference: gen.execution_time_s != null ? fmt.dur(gen.execution_time_s) : '—', 'Cache': gen.reused_from ? 'reused (no GPU time)' : 'fresh run' })));
   return c;
 }

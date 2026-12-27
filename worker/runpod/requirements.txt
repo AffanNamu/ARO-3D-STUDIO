@@ -14,6 +14,7 @@ accelerate==1.4.0  # Apache-2.0
 einops>=0.8,<0.9
 omegaconf>=2.3,<2.4
 scikit-image>=0.24
+manifold3d==4.0.0  # Apache-2.0: the Studio's mesh doctor (closed-shell rebuild); also in the Studio's requirements.txt
 opencv-python-headless>=4.10,<5  # Apache-2.0; its wheels bundle FFmpeg libraries under LGPL (dynamically linked, unmodified)
 jaxtyping>=0.2.36
 typeguard>=4.4

@@ -61,6 +61,9 @@ python -m uvicorn app:app --port 7860
 # → 3D Studio → "Create ARO TITAN 480 reference" → run the pipeline steps → Validate → Export
 ```
 
+This works without a password because the browser is on the same computer. To use the Studio from a phone or put it online, set
+`ARO_ACCESS_TOKEN` to a long password first: until then everyone else sees a locked page.
+
 With a GPU and TripoSR: see [docs/models/model-requirements.md](docs/models/model-requirements.md).
 
 ## Typical workflow

@@ -162,7 +162,7 @@ def main() -> int:
         "",
         "* Declared licences come from package metadata, which can be wrong or incomplete; this audit is a screening step, not legal advice.",
         "* `xatlas` (UV unwrapping) wraps the MIT-licensed xatlas library.",
-        "* `manifold3d` is intentionally not a dependency.",
+        "* `manifold3d` (Apache-2.0, read on PyPI 2026-12-20) is used only by the mesh doctor's closed-shell rebuild (`aro_studio/geometry/doctor.py`).",
         "",
     ]
     out = ROOT / "docs" / "dependency-licenses.md"

@@ -55,6 +55,13 @@ class UnauthorizedError(StudioError):
     http_status = 401
 
 
+class StudioLockedError(StudioError):
+    """Nobody has set a password, and the request does not come from the Studio's own computer."""
+
+    code = "STUDIO_LOCKED"
+    http_status = 403
+
+
 class RateLimitedError(StudioError):
     code = "RATE_LIMITED"
     http_status = 429

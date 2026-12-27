@@ -160,12 +160,18 @@ def test_complete_pipeline_through_the_ui(page, server, tmp_path):
         "Top",
         "Bottom",
         "Iso",
+        "Under",
         "Reset",
         "Clay",
         "Normals",
-        "Material",
-        "Wireframe",
-        "Wireframe",
+        "Textured",
+        "Wire",
+        "Wire",
+        "Shadow",
+        "Shadow",
+        "Turntable",
+        "Turntable",
+        "Background",
         "Bounds",
         "Rig",
         "Rig",
@@ -173,6 +179,25 @@ def test_complete_pipeline_through_the_ui(page, server, tmp_path):
     ):
         pg.click(f".vtoolbar button:text-is('{label}')")
     assert pg.locator("canvas.viewer").count() == 1
+    # every view mode, from above and from underneath; the active button follows the viewer (keys included)
+    for mode in ("Textured", "Base colour", "Solid", "Clay", "Wireframe", "Normals", "UV checker"):
+        pg.click(f".vtoolbar button:text-is('{mode}')")
+        assert pg.locator(f".vtoolbar button.on:text-is('{mode}')").count() == 1
+        slug = mode.lower().replace(" ", "_")
+        pg.screenshot(path=str(shots / f"viewer_mode_{slug}.png"))
+    pg.click(".vtoolbar button:text-is('Under')")
+    pg.screenshot(path=str(shots / "viewer_underside_uv_checker.png"))
+    pg.focus("canvas.viewer")
+    pg.keyboard.press("4")
+    assert pg.locator(".vtoolbar button.on:text-is('Clay')").count() == 1
+    pg.keyboard.press("w")
+    assert pg.locator(".vtoolbar button.on:text-is('Wire')").count() == 1
+    pg.screenshot(path=str(shots / "viewer_underside_clay_wire.png"))
+    pg.keyboard.press("w")
+    pg.keyboard.press("1")
+    pg.click(".vtoolbar button:text-is('Iso')")
+    pg.click(".vtoolbar button:text-is('Background')")
+    pg.click(".vtoolbar button:text-is('Background')")
     pg.click(".vtoolbar button:text-is('Light')")
     pg.fill("#vlight input >> nth=0", "2.5")
     pg.click(".vtoolbar button:text-is('Light')")

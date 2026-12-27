@@ -148,4 +148,15 @@ jobs:
           docker run -d --name aro -p 7860:7860 aro-3d-studio:ci
           for i in $(seq 1 30); do curl -sf localhost:7860/api/health && break || sleep 2; done
           curl -sf localhost:7860/api/health
+      # Reached from outside the container: closed without a password, opened only by the right one
+      - run: |
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          test "$(code localhost:7860/api/projects)" = 403
+          docker rm -f aro
+          PASSWORD="$(openssl rand -hex 16)"
+          docker run -d --name aro -p 7860:7860 -e ARO_ACCESS_TOKEN="$PASSWORD" aro-3d-studio:ci
+          for i in $(seq 1 30); do curl -sf localhost:7860/api/health && break || sleep 2; done
+          test "$(code localhost:7860/api/projects)" = 401
+          test "$(code -H 'Authorization: Bearer wrong' localhost:7860/api/projects)" = 401
+          test "$(code -H "Authorization: Bearer $PASSWORD" localhost:7860/api/projects)" = 200
       # Deployment is intentionally NOT automatic: pushing to a Space is a manual, reviewed step (see docs/deployment).
