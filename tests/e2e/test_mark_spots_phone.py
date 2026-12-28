@@ -58,58 +58,64 @@ def test_on_a_phone_a_tap_marks_a_spot_and_apply_makes_a_new_version(server, tmp
         errors: list[str] = []
         pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         pg.on("console", lambda m: errors.append(f"console.error: {m.text}") if m.type == "error" else None)
-        pg.goto(f"{server}/#/mark/{aid}/{vid}")
-        pg.wait_for_selector(".markpage canvas.viewer")
-        pg.wait_for_function(
-            "() => document.querySelector('.mark-hint')?.textContent.startsWith('Tap the model')", timeout=30_000
-        )
-        pg.screenshot(path=str(shots / "phone_mark_1_open.png"))
+        try:
+            pg.goto(f"{server}/#/mark/{aid}/{vid}")
+            pg.wait_for_selector(".markpage canvas.viewer")
+            pg.wait_for_function(
+                "() => document.querySelector('.mark-hint')?.textContent.startsWith('Tap the model')", timeout=30_000
+            )
+            pg.screenshot(path=str(shots / "phone_mark_1_open.png"))
 
-        # a short tap in the middle of the model (the front view looks straight at the +Z face) places a picture spot
-        box = pg.locator(".mark-stage canvas").bounding_box()
-        assert box
-        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-        pg.touchscreen.tap(cx, cy)
-        pg.wait_for_selector(".mark-edit")
-        spots = pg.evaluate("() => window.__aroMark.spots()")
-        assert len(spots) == 1 and spots[0]["name"] == "spot_1"
-        n = spots[0]["normal"]
-        assert n[2] > 0.9, n  # the outward normal of the face that was tapped, pointing at the person
-        assert abs(spots[0]["centre"][2] - 1.2) < 0.02, spots[0]["centre"]  # on the front face of the 2.4 m box
+            # a short tap in the middle of the model (the front view looks straight at the +Z face) places a picture spot
+            box = pg.locator(".mark-stage canvas").bounding_box()
+            assert box
+            cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            pg.touchscreen.tap(cx, cy)
+            pg.wait_for_selector(".mark-edit")
+            spots = pg.evaluate("() => window.__aroMark.spots()")
+            assert len(spots) == 1 and spots[0]["name"] == "spot_1"
+            n = spots[0]["normal"]
+            assert n[2] > 0.9, n  # the outward normal of the face that was tapped, pointing at the person
+            assert abs(spots[0]["centre"][2] - 1.2) < 0.02, spots[0]["centre"]  # on the front face of the 2.4 m box
 
-        # give it a picture: its shape sets the height, and the preview shows it on the model
-        pg.set_input_files(".mark-edit input[type=file]", str(sign_png(tmp_path / "sign.png")))
-        pg.wait_for_selector(".mark-thumb")
-        s = pg.evaluate("() => window.__aroMark.spots()[0]")
-        assert s["image_png_base64"] and abs(s["height_m"] / s["width_m"] - 0.25) < 0.02
-        pg.screenshot(path=str(shots / "phone_mark_2_picture.png"))
+            # give it a picture: its shape sets the height, and the preview shows it on the model
+            pg.set_input_files(".mark-edit input[type=file]", str(sign_png(tmp_path / "sign.png")))
+            pg.wait_for_selector(".mark-thumb")
+            s = pg.evaluate("() => window.__aroMark.spots()[0]")
+            assert s["image_png_base64"] and abs(s["height_m"] / s["width_m"] - 0.25) < 0.02
+            pg.screenshot(path=str(shots / "phone_mark_2_picture.png"))
 
-        # a second spot that only cleans the paint, with a colour picked by tapping the model
-        pg.click(".mark-chips button:has-text('+ New spot')")
-        pg.click(".seg button:has-text('Clean paint')")
-        pg.touchscreen.tap(cx, cy + box["height"] * 0.12)
-        pg.wait_for_function("() => window.__aroMark.spots().length === 2")
-        pg.uncheck(".mark-edit input[type=checkbox]")  # Automatic paint off
-        pg.click("button:has-text('Pick from model')")
-        assert "Tap the paint colour" in pg.inner_text(".mark-hint")
-        pg.touchscreen.tap(cx + box["width"] * 0.2, cy)
-        pg.wait_for_function("() => window.__aroMark.spots()[1].paint_rgb")
-        picked = pg.evaluate("() => window.__aroMark.spots()[1].paint_rgb")
-        assert picked[0] > 180 and picked[1] > 120 and picked[2] < 60, picked  # the box's yellow, not the dark streak
-        pg.screenshot(path=str(shots / "phone_mark_3_two_spots.png"))
+            # a second spot that only cleans the paint, with a colour picked by tapping the model
+            pg.click(".mark-chips button:has-text('+ New spot')")
+            pg.click(".seg button:has-text('Clean paint')")
+            pg.touchscreen.tap(cx, cy + box["height"] * 0.12)
+            pg.wait_for_function("() => window.__aroMark.spots().length === 2")
+            pg.uncheck(".mark-edit input[type=checkbox]")  # Automatic paint off
+            pg.click("button:has-text('Pick from model')")
+            assert "Tap the paint colour" in pg.inner_text(".mark-hint")
+            pg.touchscreen.tap(cx + box["width"] * 0.2, cy)
+            pg.wait_for_function("() => window.__aroMark.spots()[1].paint_rgb")
+            picked = pg.evaluate("() => window.__aroMark.spots()[1].paint_rgb")
+            assert picked[0] > 180 and picked[1] > 120 and picked[2] < 60, (
+                picked
+            )  # the box's yellow, not the dark streak
+            pg.screenshot(path=str(shots / "phone_mark_3_two_spots.png"))
 
-        # a drag turns the model and places nothing
-        pg.mouse.move(cx, cy)
-        pg.mouse.down()
-        pg.mouse.move(cx + 80, cy + 10, steps=8)
-        pg.mouse.up()
-        assert len(pg.evaluate("() => window.__aroMark.spots()")) == 2
+            # a drag turns the model and places nothing
+            pg.mouse.move(cx, cy)
+            pg.mouse.down()
+            pg.mouse.move(cx + 80, cy + 10, steps=8)
+            pg.mouse.up()
+            assert len(pg.evaluate("() => window.__aroMark.spots()")) == 2
 
-        pg.click("button:has-text('Apply 2 spots')")
-        pg.wait_for_function("() => location.hash.startsWith('#/studio/')", timeout=90_000)
-        pg.wait_for_selector("#vstats", timeout=30_000)
-        time.sleep(0.5)
-        pg.screenshot(path=str(shots / "phone_mark_4_applied.png"))
+            pg.click("button:has-text('Apply 2 spots')")
+            pg.wait_for_function("() => location.hash.startsWith('#/studio/')", timeout=90_000)
+            pg.wait_for_selector("#vstats", timeout=30_000)
+            time.sleep(0.5)
+            pg.screenshot(path=str(shots / "phone_mark_4_applied.png"))
+        except Exception:
+            pg.screenshot(path=str(shots / "phone_mark_0_failed.png"))  # what the page showed when it failed
+            raise
         b.close()
     assert not errors, errors
     detail = json.load(urllib.request.urlopen(f"{server}/api/assets/{aid}"))  # noqa: S310

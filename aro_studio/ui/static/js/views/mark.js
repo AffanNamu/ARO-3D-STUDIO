@@ -9,7 +9,7 @@
 // will make, so what is seen here is where it lands.
 import { api } from '../api.js';
 import { clear, errorToast, h, icon, nav, notice, toast } from '../dom.js';
-import * as THREE from '../vendor/three-viewer.min.js';
+import * as THREE from '../../vendor/three-viewer.min.js';
 import { Viewer } from '../viewer.js';
 import { runProcess } from './common.js';
 
