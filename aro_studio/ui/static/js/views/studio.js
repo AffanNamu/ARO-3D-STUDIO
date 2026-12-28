@@ -238,6 +238,9 @@ function texBody() {
   const raw = S.versions.find((v) => v.stage === 'raw'); const useRaw = h('input', { type: 'checkbox', checked: !!raw && S.cur?.stage !== 'raw' });
   c.append(field('Action', action), field('Resolution (max)', res), h('label', { class: 'check' }, useRaw, 'Project colour from the raw reconstruction (full-resolution source)'),
     h('button', { class: 'btn primary', onclick: () => { const a = action.value; op('textures', a === 'bake' ? { action: 'bake', resolution: Number(res.value), source_version_id: useRaw.checked && raw ? raw.version_id : undefined } : a === 'resize' ? { action: 'resize', resolution: Number(res.value) } : { action: 'compress', format: 'jpeg', quality: 88 }, 'Textures'); } }, 'Run'),
+    h('div', { class: 'card', style: { marginTop: '12px', padding: '12px' } }, h('h3', null, 'Signs, stripes and dirty paint'),
+      h('p', { class: 'hint' }, 'Tap the model to place a sign or stripe picture, or to repaint a dirty patch. Works on a phone.'),
+      h('a', { class: 'btn primary', href: `#/mark/${S.asset.asset_id}/${S.cur?.version_id || ''}` }, 'Mark spots')),
     h('p', { class: 'hint', style: { marginTop: '8px' } }, 'UV unwrapping is limited to 25,000 triangles per atlas (a native-library stability limit): decimate first, then bake colour from the raw mesh. Resolution is yours to choose; not every asset needs 4096.'),
     m.textures.length ? h('table', null, h('tbody', null, ...m.textures.map((x) => h('tr', null, h('td', null, x.name), h('td', { class: 'hint' }, `${x.width}×${x.height} ${x.format}`))))) : h('div', { class: 'hint' }, 'No textures yet: materials are flat-colour.'));
   return c;

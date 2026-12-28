@@ -106,6 +106,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: e2e-screenshots, path: e2e-shots }
+      # the phone pictures also go into this job's log as text, for reviewers who can read the log but not download artifacts
+      - name: Phone screenshots in the log (JPEG, base64)
+        if: always()
+        run: |
+          for f in e2e-shots/phone_mark_*.png; do
+            [ -f "$f" ] || continue
+            python -c "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGB').save(sys.argv[2], quality=82)" "$f" "${f%.png}.jpg"
+            echo "=== BEGIN $(basename "${f%.png}").jpg ==="; base64 -w 100 "${f%.png}.jpg"; echo "=== END ==="
+          done
 
   blender:
     name: Blender export round trip (FBX / USD / .blend re-imported by Blender)

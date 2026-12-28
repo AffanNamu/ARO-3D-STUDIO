@@ -14,6 +14,8 @@ const ROUTES = [
   ['exports', 'Exports', () => import('./views/exports.js')],
   ['settings', 'Settings', () => import('./views/settings.js')],
 ];
+// pages reached from inside another page, not from the menu (a phone has little room for menu tabs)
+const HIDDEN = [['mark', 'Mark spots', () => import('./views/mark.js')]];
 let current = null;
 
 function buildNav() {
@@ -26,14 +28,15 @@ let routeTicket = 0;
 
 async function route() {
   const [, key = 'dashboard', ...rest] = location.hash.replace(/^#/, '').split('/');
-  const def = ROUTES.find((r) => r[0] === key) || ROUTES[0];
-  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === def[0]));
+  const def = ROUTES.find((r) => r[0] === key) || HIDDEN.find((r) => r[0] === key) || ROUTES[0];
+  const menu = def[0] === 'mark' ? 'studio' : def[0];   // Mark spots belongs to the 3D Studio
+  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === menu));
   document.querySelector('#nav a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });   // on a phone the menu is a sideways row
   const view = $('#view');
   const ticket = ++routeTicket;   // views mount asynchronously: only the newest navigation may own the page
   current?.unmount?.();
   current = null;
-  clear(view); view.className = def[0] === 'studio' ? 'flush' : '';
+  clear(view); view.className = def[0] === 'studio' || def[0] === 'mark' ? 'flush' : '';
   // each navigation renders into its OWN host: a slower, superseded mount can only fill a detached node (never a second copy of a panel)
   const host = h('div', { style: { display: 'contents' } });
   view.append(host);

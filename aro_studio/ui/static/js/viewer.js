@@ -90,6 +90,7 @@ export class Viewer {
     this.light = { key: 1.4, env: 0.7, azimuth: 35, exposure: 1.0 };
     this.root = null; this.lodNodes = new Map(); this.collisionGroup = null;
     this.overlays = new THREE.Group(); this.scene.add(this.overlays);
+    this.markers = new THREE.Group(); this.markers.name = 'Markers'; this.scene.add(this.markers); // marked spots (mark.js); never cleared by overlays
     this.gridObj = null; this.groundObj = null; this.bboxObj = null; this.colHelpers = null; this.rigHelpers = null;
     this.flags = { wire: false, grid: true, shadow: true, bbox: false, collision: false, rig: false, shading: 'textured', turntable: false };
     this.background = 'dark';
@@ -201,6 +202,44 @@ export class Viewer {
     const delta = to.clone().sub(this.controls.target);
     this.camera.position.add(delta); this.controls.target.copy(to); this.controls.update(); this.requestRender();
   }
+  // The surface point under a screen position: { point, normal (outward, world), uv, object } or null. The model's root carries no
+  // transform, so world coordinates are the model's own (metres, +Y up), the frame the Studio's operations use.
+  pick(clientX, clientY) {
+    if (!this.root) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const p = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.root.updateMatrixWorld(true);
+    this.raycaster.setFromCamera(p, this.camera);
+    const hit = this.raycaster.intersectObjects(this.visibleVisuals(), false).find((x) => x.face && !/^Decal_/.test(x.object.name || ''));
+    if (!hit) return null;
+    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+    const toEye = this.camera.position.clone().sub(hit.point);
+    if (n.dot(toEye) < 0) n.negate(); // a tap always marks the side the person is looking at
+    return { point: hit.point.clone(), normal: n, uv: hit.uv ? hit.uv.clone() : null, object: hit.object };
+  }
+  // The base colour (sRGB 0-255) of the texture under a pick, or null when the surface has no colour map.
+  colourAt(hit) {
+    const map = hit?.object?.material?.map;
+    const img = map?.image;
+    if (!img || !hit.uv) return null;
+    this.colourCanvas ??= new Map();
+    let c = this.colourCanvas.get(img);
+    if (!c) {
+      c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0); this.colourCanvas.set(img, c);
+    }
+    const uv = hit.uv.clone(); map.transformUv(uv);
+    const x = Math.min(c.width - 1, Math.max(0, Math.floor(uv.x * c.width))), y = Math.min(c.height - 1, Math.max(0, Math.floor(uv.y * c.height)));
+    const d = c.getContext('2d').getImageData(x, y, 1, 1).data;
+    return [d[0], d[1], d[2]];
+  }
+  frameAt(point, radius) {
+    // move the camera to look at one spot from where it is now, closer in
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    this.controls.target.copy(point); this.camera.position.copy(point).add(dir.multiplyScalar(Math.max(radius, this.radius * 0.15)));
+    this.controls.update(); this.requestRender();
+  }
+
   onKey(e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
