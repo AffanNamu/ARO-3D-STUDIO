@@ -364,3 +364,24 @@ def test_trellis2_worker_blocks_nvdiffrast_so_the_research_only_licence_is_never
                 sys.modules.pop(k, None)
             else:
                 sys.modules[k] = v
+
+
+def test_trellis2_paints_with_guidance_3_by_default_and_1_gives_the_engine_defaults():
+    from aro_worker.engines.trellis2 import PAINT_GUIDANCE, Trellis2Engine, paint_sampler_params
+
+    eng = Trellis2Engine()
+    assert PAINT_GUIDANCE == 3.0
+    assert all(p["paint_guidance"] == 3.0 for p in eng.presets().values())
+    assert eng.normalize({})["paint_guidance"] == 3.0
+    assert (
+        eng.normalize({"preset": "DRAFT", "paint_guidance": "1"})["paint_guidance"] == 1.0
+    )  # strings from a form are cast
+    assert paint_sampler_params(3.0) == {
+        "guidance_strength": 3.0,
+        "guidance_rescale": 0.7,
+        "guidance_interval": [0.5, 1.0],
+    }
+    assert paint_sampler_params(1.0) == {}  # 1.0 is no guidance: the engine's own texturing_pipeline.json defaults
+    for bad in (0, -1, 11):
+        with pytest.raises(ValueError):
+            paint_sampler_params(bad)

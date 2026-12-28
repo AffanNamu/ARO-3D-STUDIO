@@ -58,6 +58,24 @@ def block_nvdiffrast() -> None:
     sys.modules["nvdiffrast"], sys.modules["nvdiffrast.torch"] = root, sub
 
 
+# Paint (texture) sampler. TRELLIS.2-4B's texturing_pipeline.json defaults are steps 12, guidance_strength 1.0 (no guidance at all),
+# guidance_rescale 0.0, guidance_interval [0.6, 0.9], rescale_t 3.0, and the image pipeline lays tex_slat_sampler_params over them.
+# Measured on an A40, Dec 27 2026, keke photo, same seed: guidance 3.0 with rescale 0.7 over [0.5, 1.0] gave the cleanest windscreen,
+# brighter paint and seats and red rear lamps; 24 steps looked the same as 12; no setting removed the engine's dark side streaks
+# (that stays the job of the hand-marked sign and paint tool, aro_studio/textures/decals.py). The mansion test the same night used it too.
+PAINT_GUIDANCE = 3.0
+
+
+def paint_sampler_params(guidance: float) -> dict[str, Any]:
+    """Settings for the paint step: ``{}`` (the engine's own defaults) at 1.0 or below, else guidance with rescale over [0.5, 1.0]."""
+    g = float(guidance)
+    if not 0.0 < g <= 10.0:
+        raise ValueError(f"paint_guidance must be in (0, 10], got {guidance}")
+    if g <= 1.0:
+        return {}
+    return {"guidance_strength": g, "guidance_rescale": 0.7, "guidance_interval": [0.5, 1.0]}
+
+
 def export_game_mesh(mesh: Any, target_faces: int, texture_px: int = 0) -> bytes:
     """TRELLIS.2's output as a GLB (+Y up), without nvdiffrast: PBR-textured per texel when ``texture_px`` is set, else vertex-coloured.
 
@@ -226,9 +244,28 @@ class Trellis2Engine(WorkerEngine):
             # target_faces is the size of the closed surface handed to the Studio, which then makes the game mesh (about 24,000
             # triangles) and bakes the texture from it: 200,000 keeps the colour detail the 1536 grid has (measured on the keke, A40)
             # texture_px: the colour (and metallic/roughness) is baked per texel into maps of this size; 0 = vertex colours only
-            "DRAFT": {"pipeline_type": "1024_cascade", "target_faces": 100_000, "texture_px": 2048, "seed": 42},
-            "STANDARD": {"pipeline_type": "1536_cascade", "target_faces": 200_000, "texture_px": 2048, "seed": 42},
-            "HIGH": {"pipeline_type": "1536_cascade", "target_faces": 400_000, "texture_px": 4096, "seed": 42},
+            # paint_guidance: how strongly the paint (texture) step follows the picture; see paint_sampler_params
+            "DRAFT": {
+                "pipeline_type": "1024_cascade",
+                "target_faces": 100_000,
+                "texture_px": 2048,
+                "seed": 42,
+                "paint_guidance": PAINT_GUIDANCE,
+            },
+            "STANDARD": {
+                "pipeline_type": "1536_cascade",
+                "target_faces": 200_000,
+                "texture_px": 2048,
+                "seed": 42,
+                "paint_guidance": PAINT_GUIDANCE,
+            },
+            "HIGH": {
+                "pipeline_type": "1536_cascade",
+                "target_faces": 400_000,
+                "texture_px": 4096,
+                "seed": 42,
+                "paint_guidance": PAINT_GUIDANCE,
+            },
         }
 
     def available(self) -> tuple[bool, list[str]]:
@@ -303,7 +340,11 @@ class Trellis2Engine(WorkerEngine):
         progress(0.08, f"TRELLIS.2 {s['pipeline_type']}: sampling structure, shape and PBR materials")
         # an RGBA input with a real alpha is used as given: the Studio's cut-out, no second matting model is involved
         mesh = self._pipe.run(
-            require_cutout(image), seed=int(s["seed"]), pipeline_type=s["pipeline_type"], preprocess_image=True
+            require_cutout(image),
+            seed=int(s["seed"]),
+            pipeline_type=s["pipeline_type"],
+            preprocess_image=True,
+            tex_slat_sampler_params=paint_sampler_params(float(s.get("paint_guidance", PAINT_GUIDANCE))),
         )[0]
         mesh.simplify(16_777_216)  # the cap upstream applies before its export
         if cancelled():
