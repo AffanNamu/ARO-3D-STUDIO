@@ -56,7 +56,8 @@ def cutout_birefnet(model: str | Path, im: Image.Image) -> np.ndarray:
     a = _onnx(model, im, 1024)[0, 0]
     if a.min() < 0 or a.max() > 1:
         a = 1 / (1 + np.exp(-a))
-    return np.asarray(Image.fromarray((a * 255).clip(0, 255).astype(np.uint8)).resize(im.size, Image.Resampling.BILINEAR)) / 255.0
+    small = Image.fromarray((a * 255).clip(0, 255).astype(np.uint8))
+    return np.asarray(small.resize(im.size, Image.Resampling.BILINEAR)) / 255.0
 
 
 def depth_anything(model: str | Path, im: Image.Image) -> np.ndarray:
