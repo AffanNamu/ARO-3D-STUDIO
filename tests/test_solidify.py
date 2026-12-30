@@ -45,7 +45,8 @@ def test_gap_the_camera_sees_stays_empty():
 
     # a closed block with a free-standing pillar in front of it: the gap between them is open air the camera sees
     block = trimesh.creation.box((1.0, 1.0, 1.0))
-    pillar = trimesh.creation.box((0.1, 1.0, 0.1), transform=trimesh.transformations.translation_matrix((0.0, 0.0, 0.8)))
+    move = trimesh.transformations.translation_matrix((0.0, 0.0, 0.8))
+    pillar = trimesh.creation.box((0.1, 1.0, 0.1), transform=move)
     fm, _ = filler(trimesh.util.concatenate([block, pillar]), voxels_long_side=48)
     assert fm is not None
     assert fm.bounds[1][2] < 0.6  # nothing was filled out to the pillar

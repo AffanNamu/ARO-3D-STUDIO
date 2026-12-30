@@ -118,7 +118,7 @@ def split_labels(alpha: np.ndarray, depth: np.ndarray, *, trust_alpha: bool = Fa
             mi = lab == i
             ring = ndimage.binary_dilation(mi, iterations=3) & ~mi
             nb, cnt = np.unique(lab[ring], return_counts=True)
-            for j, c in zip(nb, cnt):
+            for j, c in zip(nb, cnt, strict=True):
                 if j and j != i and c > 0.15 * ring.sum() and abs(med[i] - med[j]) < 0.06:
                     lab = np.where(mi, j, lab)
                     changed = True
@@ -156,7 +156,9 @@ def split_labels(alpha: np.ndarray, depth: np.ndarray, *, trust_alpha: bool = Fa
     return out
 
 
-def part_pictures(im: Image.Image, alpha: np.ndarray, labels: np.ndarray, depth: np.ndarray) -> list[tuple[Part, Image.Image]]:
+def part_pictures(
+    im: Image.Image, alpha: np.ndarray, labels: np.ndarray, depth: np.ndarray
+) -> list[tuple[Part, Image.Image]]:
     """Each part as a square RGBA picture with the other parts see-through, plus its facts."""
     w, h = im.size
     fg = labels > 0
@@ -173,13 +175,16 @@ def part_pictures(im: Image.Image, alpha: np.ndarray, labels: np.ndarray, depth:
         rgba[..., :3] = rgb
         rgba[..., 3] = (m * np.clip(np.maximum(alpha, m * 1.0), 0, 1) * 255).astype(np.uint8)
         crop = Image.fromarray(rgba).crop((cx - side // 2, cy - side // 2, cx + side // 2, cy + side // 2))
-        part = Part(f"part{i}", round(float(m.sum() / fg.sum()), 3), (x0, y0, x1, y1), round(float(np.median(depth[m])), 3),
-                    bool(y1 >= bottom - 0.03 * h))
+        share = round(float(m.sum() / fg.sum()), 3)
+        near = round(float(np.median(depth[m])), 3)
+        part = Part(f"part{i}", share, (x0, y0, x1, y1), near, bool(y1 >= bottom - 0.03 * h))
         out.append((part, crop))
     return out
 
 
-def split_picture(path: str | Path, out_dir: str | Path, *, birefnet: str | Path, depth_model: str | Path) -> list[dict]:
+def split_picture(
+    path: str | Path, out_dir: str | Path, *, birefnet: str | Path, depth_model: str | Path
+) -> list[dict]:
     """Run the whole split on one picture file and save the parts, ``labels.npy``, ``depth.npy`` and ``parts.json``."""
     import json
 

@@ -97,7 +97,12 @@ def filler(mesh: trimesh.Trimesh, *, voxels_long_side: int = 256) -> tuple[trime
     ids = np.unique(lab[occ])
     solid = ndimage.binary_fill_holes(np.isin(lab, ids[ids > 0]))
     inner = ndimage.binary_erosion(solid, iterations=1)
-    report = {"voxel": round(size, 5), "grid": list(n), "solid_voxels": int(solid.sum()), "filler_voxels": int(inner.sum())}
+    report = {
+        "voxel": round(size, 5),
+        "grid": list(n),
+        "solid_voxels": int(solid.sum()),
+        "filler_voxels": int(inner.sum()),
+    }
     if inner.sum() < 8:
         return None, report
     field_ = ndimage.gaussian_filter(np.pad(inner, 1).astype(np.float32), 0.8)
