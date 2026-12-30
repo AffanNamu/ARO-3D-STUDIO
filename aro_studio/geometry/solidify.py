@@ -86,7 +86,8 @@ def filler(mesh: trimesh.Trimesh, *, voxels_long_side: int = 256) -> tuple[trime
     lo, hi = v.min(0), v.max(0)
     size = float((hi - lo).max()) / voxels_long_side
     lo = lo - 2 * size
-    n = tuple(int(x) for x in np.ceil((hi - lo) / size).astype(int) + 3)
+    nx, ny, nz = (int(x) for x in np.ceil((hi - lo) / size).astype(int) + 3)
+    n = (nx, ny, nz)
     occ = ndimage.binary_closing(surface_voxels(v, f, lo, size, n), iterations=1)
     inside = occ | (blocked_counts(occ) >= 5)
     seen = np.zeros(n, bool)

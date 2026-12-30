@@ -47,7 +47,7 @@ def _onnx(model: str | Path, im: Image.Image, size: int) -> np.ndarray:
     import onnxruntime as ort  # optional: only needed when a model is run here
 
     s = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
-    x = (np.asarray(im.resize((size, size), Image.BICUBIC), np.float32) / 255.0 - MEAN) / STD
+    x = (np.asarray(im.resize((size, size), Image.Resampling.BICUBIC), np.float32) / 255.0 - MEAN) / STD
     return s.run(None, {s.get_inputs()[0].name: x.transpose(2, 0, 1)[None].astype(np.float32)})[0]
 
 
@@ -56,13 +56,13 @@ def cutout_birefnet(model: str | Path, im: Image.Image) -> np.ndarray:
     a = _onnx(model, im, 1024)[0, 0]
     if a.min() < 0 or a.max() > 1:
         a = 1 / (1 + np.exp(-a))
-    return np.asarray(Image.fromarray((a * 255).clip(0, 255).astype(np.uint8)).resize(im.size, Image.BILINEAR)) / 255.0
+    return np.asarray(Image.fromarray((a * 255).clip(0, 255).astype(np.uint8)).resize(im.size, Image.Resampling.BILINEAR)) / 255.0
 
 
 def depth_anything(model: str | Path, im: Image.Image) -> np.ndarray:
     """Relative depth for every pixel, 0 (far) .. 1 (near) (Depth Anything V2 ONNX, 518 input)."""
     d = _onnx(model, im, 518)[0]
-    d = np.asarray(Image.fromarray(d.astype(np.float32)).resize(im.size, Image.BILINEAR))
+    d = np.asarray(Image.fromarray(d.astype(np.float32)).resize(im.size, Image.Resampling.BILINEAR))
     return (d - d.min()) / (np.ptp(d) + 1e-6)
 
 
@@ -85,7 +85,7 @@ def add_missed_regions(fg: np.ndarray, depth: np.ndarray) -> np.ndarray:
     for i in range(1, ck + 1):
         r = cl == i
         ys, xs = np.nonzero(r)
-        flat_ground = (ys.max() >= 0.85 * h) and (np.ptp(xs) > 3 * max(np.ptp(ys), 1))
+        flat_ground = (ys.max() >= 0.85 * h) and (int(np.ptp(xs)) > 3 * max(int(np.ptp(ys)), 1))
         if r.sum() > 0.01 * fg.sum() and (r & touch).any() and not flat_ground:
             added |= r
     return added
@@ -190,7 +190,7 @@ def split_picture(
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    src = Image.open(path)
+    src: Image.Image = Image.open(path)
     given = None
     if src.mode in ("RGBA", "LA") or (src.mode == "P" and "transparency" in src.info):
         src = src.convert("RGBA")
