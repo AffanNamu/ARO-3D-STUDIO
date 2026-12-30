@@ -167,7 +167,9 @@ def drop_loose_bits(mesh: trimesh.Trimesh, min_share_of_biggest: float = 0.05) -
     if len(parts) <= 1:
         return mesh
     biggest = max(p.area for p in parts)
-    return trimesh.util.concatenate([p for p in parts if p.area >= min_share_of_biggest * biggest])
+    out = trimesh.util.concatenate([p for p in parts if p.area >= min_share_of_biggest * biggest])
+    assert isinstance(out, trimesh.Trimesh)
+    return out
 
 
 def check_split(labels: np.ndarray, depth: np.ndarray, *, cut_out_given: bool = False) -> dict[str, Any]:

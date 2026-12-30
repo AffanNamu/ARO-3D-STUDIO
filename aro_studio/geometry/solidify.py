@@ -112,5 +112,7 @@ def filler(mesh: trimesh.Trimesh, *, voxels_long_side: int = 256) -> tuple[trime
     parts = out.split(only_watertight=False)
     if len(parts):
         out = max(parts, key=lambda p: p.area)
+    if out.volume < 0:  # marching cubes may wind the faces inwards: turn them so the normals point out
+        out.invert()
     report.update(faces=len(out.faces), watertight=bool(out.is_watertight))
     return out, report
