@@ -1,2 +1,3 @@
-https://0pm84cbbq76u7h-8080.proxy.runpod.net/6a1ed7f620c2cb842de7e9c1/part2_try1.glb.enc
-https://0pm84cbbq76u7h-8080.proxy.runpod.net/6a1ed7f620c2cb842de7e9c1/checks2.json.enc
+https://0pm84cbbq76u7h-8080.proxy.runpod.net/6a1ed7f620c2cb842de7e9c1/part2_try2.glb.enc
+https://0pm84cbbq76u7h-8080.proxy.runpod.net/6a1ed7f620c2cb842de7e9c1/part3_try1.glb.enc
+https://0pm84cbbq76u7h-8080.proxy.runpod.net/6a1ed7f620c2cb842de7e9c1/part3_try2.glb.enc
