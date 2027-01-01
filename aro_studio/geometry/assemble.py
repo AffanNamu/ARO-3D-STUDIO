@@ -73,7 +73,9 @@ def _apply(meshes: list[trimesh.Trimesh], matrix: np.ndarray) -> None:
         m.apply_transform(matrix)
 
 
-def assemble(parts: list[BuiltPart], foreshorten: float = FORESHORTEN, ground: bool = True) -> trimesh.Scene:
+def assemble(
+    parts: list[BuiltPart], foreshorten: float = FORESHORTEN, ground: bool = True
+) -> trimesh.Scene:
     """One scene with every part placed as in the picture, standing on y = 0; each part's report gets its turn and scale."""
     if not parts:
         raise ValueError("no parts to assemble")

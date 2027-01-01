@@ -36,7 +36,8 @@ def test_parts_are_turned_sized_placed_and_stand_on_the_ground():
     g = {n: scene.geometry[n] for n in scene.geometry}
     assert parts[1].report["turn_deg"] in (90, 270)
     c = g["car_0"].bounds
-    assert np.allclose(c[1] - c[0], [1.0, 0.5, 0.3], atol=0.02)  # long side to the front, 1 m wide like 100 px at 1 cm/px
+    # long side to the front, 1 m wide like 100 px at 1 cm per px
+    assert np.allclose(c[1] - c[0], [1.0, 0.5, 0.3], atol=0.02)
     assert abs((c[0][0] + c[1][0]) / 2 - 3.5) < 0.02  # 350 px right of the house centre
     assert c[0][2] > g["house_0"].bounds[1][2]  # its base sits lower in the picture, so it stands in front
     for n in ("house_0", "car_0"):
