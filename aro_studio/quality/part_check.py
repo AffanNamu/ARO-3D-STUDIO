@@ -6,6 +6,9 @@ The system must not silently ship a broken model. For every part this measures, 
 - ``loose_share``: share of the surface outside the biggest piece (crumbs and floating bits).
 - ``outline_iou``: how well the part's outline seen from the front (+Z, glTF) matches its outline in the picture, after fitting
   size and place (1.0 = the same outline). Catches squashed or missing parts, like the Dec 27 car.
+- ``turn_deg``: TRELLIS.2 builds an object in its own upright pose, not turned the way the picture shows it (Dec 31 mansion
+  test: a car seen from the side came out facing the camera, outline 61%; turned, 84%). So the outline is judged at the turn
+  about the vertical axis that matches the picture best, and that turn is part of the repair.
 - ``below_ground`` / ``floating``: whether the part sinks under, or hangs above, the ground it should stand on.
 
 From those it gives a verdict with plain reasons and the next step:
@@ -31,6 +34,9 @@ OUTLINE_REBUILD = 0.60  # below this the shape is wrong, not just untidy
 OUTLINE_REPAIR = 0.80
 LOOSE_REPAIR = 0.02
 GROUND_TOL = 0.02  # share of the part's height
+TURN_STEP = 10  # degrees between the turns tried
+TURN_MIN_GAIN = 0.03  # turn only when the outline matches clearly better
+TURN_FACES = 20_000  # the turn search draws at most this many faces (the outline barely changes)
 
 
 @dataclass
@@ -112,6 +118,36 @@ def outline_iou(mesh: trimesh.Trimesh, alpha: np.ndarray, size: int = 256) -> fl
     return float((a & b).sum() / union) if union else 0.0
 
 
+def turned(mesh: trimesh.Trimesh, deg: float) -> trimesh.Trimesh:
+    """A copy of ``mesh`` turned by ``deg`` degrees about the vertical (+Y) axis."""
+    out = mesh.copy()
+    out.apply_transform(trimesh.transformations.rotation_matrix(np.radians(deg), [0.0, 1.0, 0.0]))
+    return out
+
+
+def best_turn(mesh: trimesh.Trimesh, alpha: np.ndarray, step: int = TURN_STEP) -> tuple[int, float, float]:
+    """The turn about the vertical axis whose front outline best matches the picture: (degrees, its match, match unturned).
+
+    Front and back outlines are mirror images, so a part that is the same on both sides can come out facing away; that is
+    fine for the outline and for joining, and shows only in its colours."""
+    probe = mesh
+    if len(mesh.faces) > TURN_FACES:
+        keep = np.zeros(len(mesh.faces), bool)
+        keep[np.random.default_rng(0).choice(len(mesh.faces), TURN_FACES, replace=False)] = True
+        probe = mesh.copy()
+        probe.update_faces(keep)
+    want = picture_outline(alpha)
+    scores: dict[int, float] = {}
+    for deg in range(0, 360, step):
+        got = front_outline(turned(probe, deg))
+        union = (got | want).sum()
+        scores[deg] = float((got & want).sum() / union) if union else 0.0
+    deg = max(scores, key=lambda k: scores[k])
+    if scores[deg] < scores[0] + TURN_MIN_GAIN:
+        deg = 0
+    return deg, scores[deg], scores[0]
+
+
 def check_part(
     name: str,
     mesh: trimesh.Trimesh,
@@ -126,7 +162,10 @@ def check_part(
     if m["triangles"] == 0:
         return PartCheck(name, "rebuild" if tries < max_tries else "weak", ["no surface at all"], "build again", m)
     if alpha is not None:
-        m["outline_iou"] = round(outline_iou(mesh, alpha), 3)
+        deg, iou, iou0 = best_turn(mesh, alpha)
+        m["turn_deg"] = deg
+        m["outline_iou"] = round(iou if deg else outline_iou(mesh, alpha), 3)
+        m["outline_iou_unturned"] = round(iou0, 3)
     if ground_y is not None:
         lo_y, hi_y = float(mesh.bounds[0][1]), float(mesh.bounds[1][1])
         tol = GROUND_TOL * max(hi_y - lo_y, 1e-9)
@@ -147,6 +186,9 @@ def check_part(
     if m.get("floating") or m.get("below_ground"):
         reasons.append("floats above the ground" if m.get("floating") else "sinks under the ground")
         fix.append("stand it on the ground")
+    if m.get("turn_deg"):
+        reasons.append(f"faces another way than in the picture (turn {m['turn_deg']} degrees)")
+        fix.append(f"turn it {m['turn_deg']} degrees")
     if "outline_iou" in m and m["outline_iou"] < OUTLINE_REPAIR:
         reasons.append(f"outline matches the picture {m['outline_iou']:.0%}")
     if fix:
